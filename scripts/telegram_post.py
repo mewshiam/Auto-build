@@ -2,7 +2,7 @@
 """Post newly built patched APKs to a Telegram channel.
 
 Runs at the end of the patch.yml workflow, after the GitHub Release
-(tag "latest") has been updated.
+(tag "latest") on the PUBLIC releases repo has been updated.
 
 For each *.apk in APKS_DIR:
   - Parse app / arch / version from the filename (same rightmost "-v"
@@ -19,10 +19,18 @@ For each *.apk in APKS_DIR:
                      sendMessage (caption + link) when no icon is available.
     (Telegram Bot API refuses documents larger than 50 MB.)
 
+Download links always point at the PUBLIC releases repo
+(RELEASES_REPO), never at the private build repo, so channel
+subscribers can download without any repo access.
+
 Env:
   TELEGRAM_BOT_TOKEN   Bot token (GitHub secret). Never printed.
   TELEGRAM_CHAT_ID     Channel id (e.g. -100...) or @username.
-  GITHUB_REPOSITORY    e.g. mewshiam/Auto-build
+  RELEASES_REPO        Public repo holding the release APKs.
+                       Default "mewshiam/Auto-build-releases".
+  GITHUB_TOKEN         Optional token for the previous-manifest API
+                       fetch (sent as an Authorization header). Not
+                       needed on a public repo; never printed.
   RELEASE_TAG          Default "latest".
   APKS_DIR             Default "release-apks".
   RECORDS_DIR          Default "build_records" (build records mapping
@@ -157,7 +165,7 @@ def load_records(records_dir: Path):
     return by_apk
 
 
-def load_prev_manifest(path: Path | None, repo: str, tag: str):
+def load_prev_manifest(path: Path | None, repo: str, tag: str, gh_token: str = ""):
     """Return {key: version} from the previous release manifest.
 
     Prefers a local file (saved by the release job before it updated the
@@ -174,8 +182,12 @@ def load_prev_manifest(path: Path | None, repo: str, tag: str):
             print(f"  warning: could not read previous manifest {path}: {e}")
     elif repo:
         try:
+            headers = {}
+            if gh_token:
+                headers["Authorization"] = f"Bearer {gh_token}"
             rel = requests.get(
                 f"https://api.github.com/repos/{repo}/releases/tags/{tag}",
+                headers=headers,
                 timeout=30,
             )
             if rel.status_code == 200:
@@ -380,7 +392,10 @@ def tg_post(token: str, method: str, files=None, data=None):
 def main() -> int:
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    releases_repo = os.environ.get("RELEASES_REPO", "mewshiam/Auto-build-releases").strip()
+    if not releases_repo:
+        releases_repo = "mewshiam/Auto-build-releases"
+    gh_token = os.environ.get("GITHUB_TOKEN", "").strip()
     tag = os.environ.get("RELEASE_TAG", "latest").strip() or "latest"
     apks_dir = Path(os.environ.get("APKS_DIR", "release-apks"))
     records_dir = Path(os.environ.get("RECORDS_DIR", "build_records"))
@@ -404,7 +419,7 @@ def main() -> int:
                 version = rec.get("resolved_version") or extract_version(apk.name)
             else:
                 app, source, arch, version = parse_filename(apk.name)
-            url = f"https://github.com/{repo}/releases/download/{tag}/{apk.name}"
+            url = f"https://github.com/{releases_repo}/releases/download/{tag}/{apk.name}"
             method = "sendDocument" if apk.stat().st_size <= MAX_DOCUMENT_BYTES else "sendPhoto"
             caption = build_caption(app, source, version, date_str, url,
                                     with_link=(method == "sendPhoto"))
@@ -418,7 +433,8 @@ def main() -> int:
         return 0
 
     prev = load_prev_manifest(
-        Path(prev_path) if prev_path else None, repo, tag)
+        Path(prev_path) if prev_path else None, releases_repo, tag,
+        gh_token=gh_token)
     records = load_records(records_dir)
     date_str = patch_date_shamsi()
     posted, skipped, failed = 0, 0, 0
@@ -440,7 +456,7 @@ def main() -> int:
             continue
 
         size = apk.stat().st_size
-        url = f"https://github.com/{repo}/releases/download/{tag}/{apk.name}"
+        url = f"https://github.com/{releases_repo}/releases/download/{tag}/{apk.name}"
         icon_png, _ = extract_icon(apk)
         thumb_jpeg = icon_to_jpeg(icon_png) if icon_png else None
 

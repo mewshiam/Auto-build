@@ -141,6 +141,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      # Public repo that holds the release APKs + manifest (this repo stays private).
+      RELEASES_REPO: mewshiam/Auto-build-releases
     outputs:
       published: ${{ steps.check-apks.outputs.published }}
     steps:
@@ -174,10 +177,12 @@ jobs:
           else
             echo "published=true" >> "$GITHUB_OUTPUT"
           fi
-          # Fetch the PREVIOUS manifest BEFORE the release is updated, so the
-          # Telegram job can tell which versions are actually new.
+          # Fetch the PREVIOUS manifest from the PUBLIC releases repo BEFORE
+          # the release is updated, so the Telegram job can tell which
+          # versions are actually new. The releases repo is public, so an
+          # unauthenticated curl is enough.
           rm -f prev-manifest.json
-          REL_JSON=$(curl -s "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/latest" || true)
+          REL_JSON=$(curl -s "https://api.github.com/repos/${RELEASES_REPO}/releases/tags/latest" || true)
           MANIFEST_URL=$(echo "$REL_JSON" | jq -r '.assets[]? | select(.name=="manifest.json") | .browser_download_url' 2>/dev/null || true)
           if [ -n "$MANIFEST_URL" ] && [ "$MANIFEST_URL" != "null" ]; then
             curl -sL -o prev-manifest.json "$MANIFEST_URL" || rm -f prev-manifest.json
@@ -216,16 +221,19 @@ jobs:
           EOF
           ls -la manifest.json body.txt
 
-      - name: Publish GitHub Release (tag latest)
+      - name: Publish GitHub Release (tag latest, public repo)
         if: steps.check-apks.outputs.published == 'true'
         uses: softprops/action-gh-release@v2
         with:
+          repository: mewshiam/Auto-build-releases
+          token: ${{ secrets.RELEASES_PAT }}
           tag_name: latest
           name: Latest Patched Apps
           body_path: body.txt
           files: |
             release-apks/*.apk
             manifest.json
+            body.txt
           make_latest: true
           generate_release_notes: false
 
@@ -278,7 +286,8 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASES_REPO: mewshiam/Auto-build-releases
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: latest
           APKS_DIR: release-apks
           RECORDS_DIR: build_records
