@@ -1,0 +1,291 @@
+name: Build and Publish Patched Apps
+
+on:
+  schedule:
+    - cron: '0 6 * * *'  # Daily 06:00 UTC
+  workflow_dispatch:
+    inputs:
+      app:
+        description: 'Build only this app (empty = all apps in patch-config.json)'
+        required: false
+        default: ''
+      force:
+        description: 'Force Telegram post even if the version is unchanged'
+        type: boolean
+        required: false
+        default: false
+
+jobs:
+  matrix:
+    name: Build Matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.build.outputs.matrix }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Build matrix from patch-config.json
+        id: build
+        run: |
+          APP='${{ inputs.app }}'
+          if [ -n "$APP" ]; then
+            MATRIX=$(jq -c -n --slurpfile pc patch-config.json --slurpfile ac arch-config.json --arg app "$APP" '
+              ($pc[0].patch_list | map(select(.app_name == $app))) as $pl |
+              ($ac[0]) as $acfg |
+              [ $pl[] as $p |
+                (( $acfg[] | select(.app_name == $p.app_name and .source == $p.source) | .arches ) // ["universal"])[] as $arch |
+                {app_name: $p.app_name, source: $p.source, arch: $arch} ]')
+          else
+            MATRIX=$(jq -c -n --slurpfile pc patch-config.json --slurpfile ac arch-config.json '
+              ($pc[0].patch_list) as $pl |
+              ($ac[0]) as $acfg |
+              [ $pl[] as $p |
+                (( $acfg[] | select(.app_name == $p.app_name and .source == $p.source) | .arches ) // ["universal"])[] as $arch |
+                {app_name: $p.app_name, source: $p.source, arch: $arch} ]')
+          fi
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+          echo "Matrix entries: $(echo "$MATRIX" | jq 'length')"
+
+  build-apps:
+    name: Build ${{ matrix.app_name }} (${{ matrix.arch }})
+    needs: matrix
+    runs-on: ubuntu-latest
+    services:
+      flaresolverr:
+        image: ghcr.io/flaresolverr/flaresolverr:latest
+        ports:
+          - 8192:8191
+        options: --shm-size=1gb
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.matrix.outputs.matrix) }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install requests beautifulsoup4
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Wait for FlareSolverr
+        run: |
+          echo "Waiting for FlareSolverr to be ready..."
+          for i in $(seq 1 30); do
+            if curl -s http://localhost:8192/ > /dev/null 2>&1; then
+              echo "FlareSolverr is ready."
+              break
+            fi
+            echo "Waiting... ($i/30)"
+            sleep 5
+          done
+
+      - name: Build APK
+        env:
+          APP_NAME: ${{ matrix.app_name }}
+          SOURCE: ${{ matrix.source }}
+          ARCH: ${{ matrix.arch }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FLARESOLVERR_URL: http://localhost:8192/v1
+        run: |
+          echo "Building ${{ matrix.app_name }} with ${{ matrix.source }} for ${{ matrix.arch }}..."
+          sleep $((RANDOM % 15))
+          python -m src
+
+      - name: Record Build Outputs
+        if: always()
+        env:
+          APP_NAME: ${{ matrix.app_name }}
+          SOURCE: ${{ matrix.source }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          mkdir -p build_records
+          for apk in *.apk; do
+            [ -e "$apk" ] || continue
+            APK_PATH="$apk" python scripts/record_build.py || true
+          done
+          echo "Records produced:"
+          ls -la build_records/ 2>/dev/null || echo "(no records)"
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-${{ matrix.app_name }}-${{ matrix.source }}
+          path: "*.apk"
+
+      - name: Upload Build Records
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-records-${{ matrix.app_name }}-${{ matrix.source }}
+          path: build_records/
+          if-no-files-found: ignore
+
+  release:
+    name: Publish Release
+    needs: build-apps
+    if: always() && needs.build-apps.result != 'skipped' && needs.build-apps.result != 'cancelled'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      published: ${{ steps.check-apks.outputs.published }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Download All APK Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: ./all-apks
+          pattern: apk-*
+
+      - name: Download All Build Records
+        uses: actions/download-artifact@v4
+        with:
+          path: ./all-records
+          pattern: build-records-*
+        continue-on-error: true
+
+      - name: Collect APKs and Previous Manifest
+        id: check-apks
+        run: |
+          mkdir -p release-apks build_records
+          find ./all-apks -name '*.apk' -exec cp -f {} release-apks/ \; 2>/dev/null || true
+          find ./all-records -name '*.json' -exec cp -f {} build_records/ \; 2>/dev/null || true
+          COUNT=$(ls -1 release-apks/*.apk 2>/dev/null | wc -l)
+          echo "Built APKs: $COUNT"
+          if [ "$COUNT" -eq 0 ]; then
+            echo "No APKs were built; skipping release."
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          fi
+          # Fetch the PREVIOUS manifest BEFORE the release is updated, so the
+          # Telegram job can tell which versions are actually new.
+          rm -f prev-manifest.json
+          REL_JSON=$(curl -s "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/latest" || true)
+          MANIFEST_URL=$(echo "$REL_JSON" | jq -r '.assets[]? | select(.name=="manifest.json") | .browser_download_url' 2>/dev/null || true)
+          if [ -n "$MANIFEST_URL" ] && [ "$MANIFEST_URL" != "null" ]; then
+            curl -sL -o prev-manifest.json "$MANIFEST_URL" || rm -f prev-manifest.json
+            echo "Previous manifest: $([ -f prev-manifest.json ] && echo saved || echo unavailable)"
+          else
+            echo "No previous release/manifest (first run)."
+          fi
+
+      - name: Build manifest.json and release notes
+        if: steps.check-apks.outputs.published == 'true'
+        run: |
+          python3 - <<'EOF'
+          import glob, json
+          entries = []
+          for f in sorted(glob.glob("build_records/*.json")):
+              with open(f, encoding="utf-8") as fh:
+                  rec = json.load(fh)
+              entries.append({
+                  "key": rec.get("key", ""),
+                  "app_name": rec.get("app_name", ""),
+                  "source": rec.get("source", ""),
+                  "arch": rec.get("arch", "universal"),
+                  "apk": rec.get("apk", ""),
+                  "resolved_version": rec.get("resolved_version", ""),
+              })
+          with open("manifest.json", "w", encoding="utf-8") as fh:
+              json.dump({"entries": entries}, fh, indent=2)
+          print(f"Wrote manifest.json with {len(entries)} entries")
+          # Short Persian release notes listing what was built
+          lines = ["📦 بیلد جدید اپ‌های پچ‌شده", ""]
+          for e in entries:
+              ver = e["resolved_version"] or "?"
+              lines.append(f"• {e['app_name']} ({e['arch']}) — v{ver}")
+          with open("body.txt", "w", encoding="utf-8") as fh:
+              fh.write("\n".join(lines) + "\n")
+          EOF
+          ls -la manifest.json body.txt
+
+      - name: Publish GitHub Release (tag latest)
+        if: steps.check-apks.outputs.published == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Latest Patched Apps
+          body_path: body.txt
+          files: |
+            release-apks/*.apk
+            manifest.json
+          make_latest: true
+          generate_release_notes: false
+
+      - name: Upload Previous Manifest
+        if: steps.check-apks.outputs.published == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: prev-manifest
+          path: prev-manifest.json
+          if-no-files-found: ignore
+
+  telegram:
+    name: Post to Telegram
+    needs: release
+    if: needs.release.outputs.published == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Download All APK Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: ./all-apks
+          pattern: apk-*
+
+      - name: Download All Build Records
+        uses: actions/download-artifact@v4
+        with:
+          path: ./all-records
+          pattern: build-records-*
+        continue-on-error: true
+
+      - name: Download Previous Manifest
+        uses: actions/download-artifact@v4
+        with:
+          name: prev-manifest
+          path: ./prev-manifest
+        continue-on-error: true
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Dependencies
+        run: pip install requests jdatetime Pillow
+
+      - name: Post new builds to Telegram
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_TAG: latest
+          APKS_DIR: release-apks
+          RECORDS_DIR: build_records
+          PREV_MANIFEST_PATH: prev-manifest/prev-manifest.json
+          FORCE_POST: ${{ inputs.force }}
+        run: |
+          mkdir -p release-apks build_records
+          find ./all-apks -name '*.apk' -exec cp -f {} release-apks/ \; 2>/dev/null || true
+          find ./all-records -name '*.json' -exec cp -f {} build_records/ \; 2>/dev/null || true
+          python scripts/telegram_post.py

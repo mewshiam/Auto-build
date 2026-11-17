@@ -1,0 +1,185 @@
+[
+  {
+    "app_name": "youtube",
+    "source": "morphe",
+    "arches": [
+      "universal"
+    ]
+  },
+  {
+    "app_name": "youtube-music",
+    "source": "morphe",
+    "arches": [
+      "arm64-v8a",
+      "armeabi-v7a"
+    ]
+  },
+  {
+    "app_name": "spotify",
+    "source": "revanced",
+    "arches": [
+      "universal"
+    ]
+  },
+  {
+    "app_name": "soundcloud",
+    "source": "Hoo",
+    "arches": [
+      "universal"
+    ]
+  },
+  {
+    "app_name": "instagram",
+    "source": "piko",
+    "arches": [
+      "arm64-v8a"
+    ]
+  },
+  {
+    "app_name": "tiktok",
+    "source": "icysymmetra",
+    "arches": [
+      "universal"
+    ]
+  },
+  {
+    "app_name": "x",
+    "source": "piko",
+    "arches": [
+      "universal"
+    ]
+  },
+  {
+    "app_name": "threads",
+    "source": "chiggi",
+    "arches": [
+      "universal"
+    ]
+  },
+  {
+    "app_name": "facebook",
+    "source": "hushfacebook",
+    "arches": [
+      "universal"
+    ]
+  },
+  {
+    "app_name": "pinterest",
+    "source": "hushpinterest",
+    "arches": [
+      "universal"
+    ]
+  },
+  {
+    "app_name": "telegram",
+    "source": "paresh",
+    "arches": [
+      "universal"
+    ]
+  },
+  {
+    "app_name": "google-photos",
+    "source": "akash-photos",
+    "arches": [
+      "universal"
+    ]
+  },
+  {
+    "app_name": "lightroom",
+    "source": "Hoo",
+    "arches": [
+      "universal"
+    ]
+  },
+  {
+    "app_name": "camscanner",
+    "source": "Hoo",
+    "arches": [
+      "universal"
+    ]
+  },
+  {
+    "app_name": "duolingo",
+    "source": "Hoo",
+    "arches": [
+      "universal"
+    ]
+  },
+  {
+    "app_name": "prime-video",
+    "source": "Hoo",
+    "arches": [
+      "universal"
+    ]
+  },
+  {
+    "app_name": "disney-plus",
+    "source": "aimal",
+    "arches": [
+      "universal"
+    ]
+  },
+  {
+    "app_name": "gboard",
+    "source": "jasonwu1994",
+    "arches": [
+      "universal"
+    ]
+  },
+  {
+    "app_name": "google-maps",
+    "source": "bearinmindcat",
+    "arches": [
+      "universal"
+    ]
+  },
+  {
+    "app_name": "proton-vpn",
+    "source": "Hoo",
+    "arches": [
+      "universal"
+    ]
+  },
+  {
+    "app_name": "windscribe",
+    "source": "rushiranpise-dev",
+    "arches": [
+      "universal"
+    ]
+  },
+  {
+    "app_name": "wps-office",
+    "source": "Hoo",
+    "arches": [
+      "universal"
+    ]
+  },
+  {
+    "app_name": "rar",
+    "source": "rushiranpise",
+    "arches": [
+      "universal"
+    ]
+  },
+  {
+    "app_name": "xodo",
+    "source": "Hoo",
+    "arches": [
+      "universal"
+    ]
+  },
+  {
+    "app_name": "fotmob",
+    "source": "Hoo",
+    "arches": [
+      "universal"
+    ]
+  },
+  {
+    "app_name": "sofascore",
+    "source": "Hoo",
+    "arches": [
+      "universal"
+    ]
+  }
+]

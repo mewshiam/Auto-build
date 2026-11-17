@@ -1,0 +1,108 @@
+{
+  "patch_list": [
+    {
+      "app_name": "youtube",
+      "source": "morphe"
+    },
+    {
+      "app_name": "youtube-music",
+      "source": "morphe"
+    },
+    {
+      "app_name": "spotify",
+      "source": "revanced"
+    },
+    {
+      "app_name": "soundcloud",
+      "source": "Hoo"
+    },
+    {
+      "app_name": "instagram",
+      "source": "piko"
+    },
+    {
+      "app_name": "tiktok",
+      "source": "icysymmetra"
+    },
+    {
+      "app_name": "x",
+      "source": "piko"
+    },
+    {
+      "app_name": "threads",
+      "source": "chiggi"
+    },
+    {
+      "app_name": "facebook",
+      "source": "hushfacebook"
+    },
+    {
+      "app_name": "pinterest",
+      "source": "hushpinterest"
+    },
+    {
+      "app_name": "telegram",
+      "source": "paresh"
+    },
+    {
+      "app_name": "google-photos",
+      "source": "akash-photos"
+    },
+    {
+      "app_name": "lightroom",
+      "source": "Hoo"
+    },
+    {
+      "app_name": "camscanner",
+      "source": "Hoo"
+    },
+    {
+      "app_name": "duolingo",
+      "source": "Hoo"
+    },
+    {
+      "app_name": "prime-video",
+      "source": "Hoo"
+    },
+    {
+      "app_name": "disney-plus",
+      "source": "aimal"
+    },
+    {
+      "app_name": "gboard",
+      "source": "jasonwu1994"
+    },
+    {
+      "app_name": "google-maps",
+      "source": "bearinmindcat"
+    },
+    {
+      "app_name": "proton-vpn",
+      "source": "Hoo"
+    },
+    {
+      "app_name": "windscribe",
+      "source": "rushiranpise-dev"
+    },
+    {
+      "app_name": "wps-office",
+      "source": "Hoo"
+    },
+    {
+      "app_name": "rar",
+      "source": "rushiranpise"
+    },
+    {
+      "app_name": "xodo",
+      "source": "Hoo"
+    },
+    {
+      "app_name": "fotmob",
+      "source": "Hoo"
+    },
+    {
+      "app_name": "sofascore",
+      "source": "Hoo"
+    }
+  ]
+}
