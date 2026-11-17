@@ -485,13 +485,23 @@ def run_build(app_name: str, source: str, arch: str = "universal") -> str | None
             utils.run_process([zipalign, "-f", "-P", "16", "4", str(output_apk), str(aligned_apk)])
             aligned_apk.replace(output_apk)
 
+        # Signing key: env-driven so every APK (daily + manual builds) is signed
+        # with the same private keystore. Defaults keep local runs working with
+        # the public keystore; CI always sets these from the SIGNING_* secrets.
+        ks_path = os.environ.get("KEYSTORE_PATH", "keystore/public.jks")
+        ks_pass = os.environ.get("KEYSTORE_PASS", "public")
+        key_pass = os.environ.get("KEY_PASS", ks_pass)
+        ks_alias = os.environ.get("KEY_ALIAS", "public")
+        ks_type = os.environ.get("KEYSTORE_TYPE", "JKS")
+
         try:
             utils.run_process([
                 str(apksigner), "sign", "--verbose",
-                "--ks", "keystore/public.jks",
-                "--ks-pass", "pass:public",
-                "--key-pass", "pass:public",
-                "--ks-key-alias", "public",
+                "--ks", ks_path,
+                "--ks-type", ks_type,
+                "--ks-pass", f"pass:{ks_pass}",
+                "--key-pass", f"pass:{key_pass}",
+                "--ks-key-alias", ks_alias,
                 "--in", str(output_apk), "--out", str(signed_apk)
             ], capture=True, stream=True)
         except Exception as e:
@@ -501,10 +511,11 @@ def run_build(app_name: str, source: str, arch: str = "universal") -> str | None
             utils.run_process([
                 str(apksigner), "sign", "--verbose",
                 "--min-sdk-version", "21",
-                "--ks", "keystore/public.jks",
-                "--ks-pass", "pass:public",
-                "--key-pass", "pass:public",
-                "--ks-key-alias", "public",
+                "--ks", ks_path,
+                "--ks-type", ks_type,
+                "--ks-pass", f"pass:{ks_pass}",
+                "--key-pass", f"pass:{key_pass}",
+                "--ks-key-alias", ks_alias,
                 "--in", str(output_apk), "--out", str(signed_apk)
             ], capture=True, stream=True)
 

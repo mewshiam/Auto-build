@@ -1,0 +1,60 @@
++ Add ability to copy media link
++ Block redirecting to X Lite
++ Block update screen
++ Bring back twitter
++ Change app icon
++ Clear tracking params
++ Control video auto scroll
++ Custom download folder
++ Custom emoji font
++ Custom font
++ Custom share menu
++ Custom sharing domain
++ Customise post font size
++ Customize Inline action Bar items
++ Customize Navigation Bar items
++ Customize default reply sorting
++ Customize explore tabs
++ Customize notification tabs
++ Customize profile tabs
++ Customize search suggestions
++ Customize search tab items
++ Customize side bar items
++ Customize timeline top bar
++ Delete from database
++ Disable Play Store updates
++ Disable auto timeline scroll on launch
++ Disable chirp font
++ Download patch
++ Dynamic color
++ Enable PiP mode automatically
++ Enable Undo Posts
++ Enable debug menu for posts
++ Enable force HD videos
++ Export all activities
++ Force enable translate
++ Handle custom twitter links
++ Hide Banner
++ Hide Community Notes
++ Hide FAB
++ Hide FAB Menu Buttons
++ Hide Live Threads
++ Hide Recommended Users
++ Hide badges from navigation bar icons
++ Hide bookmark icon in timeline
++ Hide community badges
++ Hide followed by context
++ Hide hidden replies
++ Hide immersive player
++ Hide nudge button
++ Hide post metrics
++ Hide promote button
++ Hide recommendation items
++ Hook feature flag
++ Import/Export login token
++ Legacy share links
++ Log server response
++ More information on profile
++ Native downloader
++ Native reader mode
++ Native translator

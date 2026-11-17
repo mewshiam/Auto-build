@@ -1,1 +1,7 @@
--AddResourcesPatch
++ Music ads
++ Background playback
++ MicroG support
++ Premium audio controls
++ Disable auto captions
++ Hide ads
++ Custom branding

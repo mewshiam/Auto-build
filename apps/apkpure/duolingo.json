@@ -1,1 +1,5 @@
-{"name":"duolingo","package":"com.duolingo","version":""}
+{
+    "name": "duolingo",
+    "package": "com.duolingo",
+    "version": "6.98.4"
+}

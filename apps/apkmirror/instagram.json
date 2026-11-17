@@ -1,9 +1,9 @@
 {
-  "org": "instagram",
-  "name": "instagram-instagram",
-  "type": "BUNDLE",
-  "arch": "universal",
-  "dpi": "120-640dpi",
-  "package": "com.instagram.android",
-  "version": ""
+    "org": "instagram",
+    "name": "instagram-instagram",
+    "type": "BUNDLE",
+    "arch": "universal",
+    "dpi": "120-640dpi",
+    "package": "com.instagram.android",
+    "version": "452.1.0.53.64"
 }

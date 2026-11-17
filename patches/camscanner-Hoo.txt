@@ -1,0 +1,7 @@
++ Change package name
++ Disable Pairip license check
++ Disable telemetry
++ Enable Premium
++ Enable debug
++ Hide app icon
++ MicroG integration

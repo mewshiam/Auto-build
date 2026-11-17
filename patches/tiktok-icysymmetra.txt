@@ -1,0 +1,60 @@
++ AMOLED dark theme
++ Accent color
++ Advanced downloads
++ Allow Duet and Stitch
++ Allow screenshots and Circle to Search
++ Always show publish date
++ Always upload in HD
++ App lock
++ Automatic video advance
++ Block P2P video relay
++ Block author button
++ Block contact list access
++ Block installed app scanning
++ Block popups
++ Block suggested video notifications
++ Camera and microphone indicator
++ Change app name
++ Comment publish diagnostics
++ Comment send fix
++ Comment sort controls
++ Comment tools
++ Confirm feed interactions
++ Copy bio and IDs
++ Copy comments without username
++ Custom launcher icon
++ Custom offline videos limit
++ Device privacy guard
++ Diagnostic tools
++ Disable login requirement
++ Disable screen capture detection
++ Disable telemetry
++ Disable the long press quick share
++ Disable the long press repost
++ Double-tap controls
++ Downloads
++ Drop the animated image cache
++ Enable voice comments
++ Expand activity list
++ Feature Gate Lab
++ Feature Gate Recorder
++ Feed filter
++ Feed tab navigation
++ Feed text sizes
++ Fit the video to the screen
++ Fix Google login
++ Foldable split comment view
++ Follow diagnostics
++ Force show Auto scroll
++ Ghost mode
++ Hide CAPTCHA popups
++ Hide Play Store update offer
++ Hide already seen videos
++ Hide comment popup ads
++ Hide comment typing suggestions
++ Hide feed LIVE button
++ Hide feed follow button
++ Hide feed save button
++ Hide feed search button
++ Hide floating promotions
++ Hide inbox items

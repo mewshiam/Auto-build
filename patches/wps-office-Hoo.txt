@@ -1,0 +1,6 @@
++ Change package name
++ Disable Pairip license check
++ Enable Pro
++ Enable debug
++ Hide app icon
++ MicroG integration

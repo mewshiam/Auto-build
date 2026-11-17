@@ -1,0 +1,12 @@
++ Video ads
++ General ads
++ SponsorBlock
++ Background playback
++ MicroG support
++ Custom branding
++ Layout customisation
++ Seekbar tapping
++ Swipe controls
++ Disable auto captions
++ Hide ads
++ Return YouTube Dislike

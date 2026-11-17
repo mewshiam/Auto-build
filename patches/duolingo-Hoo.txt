@@ -1,0 +1,9 @@
++ Change package name
++ Disable Pairip license check
++ Disable dynamic app icon
++ Enable Premium
++ Enable debug
++ Enable debug mode
++ Hide app icon
++ MicroG integration
++ Unlimited RampUp time

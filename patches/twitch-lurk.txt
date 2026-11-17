@@ -1,0 +1,57 @@
++ AMOLED black
++ Anonymous chat
++ Auto-claim Drops
++ Auto-claim channel points
++ Avoid stitched ads
++ Background audio
++ Block client ads
++ Block cookie notice
++ Block display ads
++ Block update prompts
++ Change app name
++ Chat appearance
++ Chat keywords
++ Chat overlay
++ Chat timestamps
++ Clean share links
++ Clip download
++ Clone app
++ Compact chat
++ Default startup tab
++ Default video quality
++ Disable analytics
++ Disable autoplay
++ Don't save searches
++ Emote and badge info
++ Fill screen
++ Fix notifications
++ Fix stuck start screen
++ Force ExoPlayer
++ Force landscape
++ Hide Bits tipping
++ Hide Clips
++ Hide Home sections
++ Hide chat highlights
++ Hide mature content warning
++ Hide player buttons
++ Hide subscription upsells
++ Highlight first-time chatters
++ Latency badge
++ Lurk icon
++ Mute stitched ads
++ Navigation bar position
++ Normal latency
++ Player gestures
++ Playlist proxy
++ Refresh stream
++ Remove tracking permissions
++ Show deleted messages
++ Show exact counts
++ Show video stats
++ Sleep timer
++ Tablet layout
++ Third-party badges
++ Third-party emotes
++ Use native player
++ VOD chapters
++ Watch without signing in

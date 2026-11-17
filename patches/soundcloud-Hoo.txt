@@ -1,0 +1,8 @@
++ AMOLED dark theme
++ Change package name
++ Disable Pairip license check
++ Disable telemetry
++ Enable SoundCloud Go
++ Enable debug
++ Hide app icon
++ MicroG integration

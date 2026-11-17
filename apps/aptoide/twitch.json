@@ -1,5 +1,5 @@
 {
-  "name": "twitch",
-  "package": "tv.twitch.android.app",
-  "version": ""
+    "name": "twitch",
+    "package": "tv.twitch.android.app",
+    "version": "31.8.0"
 }
