@@ -38,6 +38,49 @@ def _version_without_build(version: str) -> str:
     """Drop a trailing `` build <digits>`` or parenthetical build number."""
     return _BUILD_SUFFIX.sub("", version).strip()
 
+
+def _force_build() -> bool:
+    """True when the workflow asked for a forced build (bypass the skip)."""
+    return getenv("FORCE_BUILD", "").strip().lower() in ("1", "true", "yes")
+
+
+def _previous_version(app_name: str, source: str, arch: str) -> str:
+    """Previously released version for one app|source|arch, or "" if unknown.
+
+    Prefers env PREV_VERSION (set by the workflow from the release manifest);
+    falls back to reading PREV_MANIFEST_PATH directly. Handles both manifest
+    shapes: {"entries": [...]} and {"entries": {key: {...}}}.
+    """
+    prev = getenv("PREV_VERSION", "").strip()
+    if prev:
+        return prev
+    manifest_path = getenv("PREV_MANIFEST_PATH", "").strip()
+    if not manifest_path:
+        return ""
+    try:
+        data = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+    except Exception as e:
+        logging.warning(f"Could not read previous manifest {manifest_path}: {e}")
+        return ""
+    entries = data.get("entries", []) if isinstance(data, dict) else []
+    key = f"{app_name}|{source}|{arch}"
+    if isinstance(entries, dict):
+        rec = entries.get(key) or {}
+        return (rec.get("resolved_version") or "").strip()
+    for rec in entries:
+        if isinstance(rec, dict) and rec.get("key") == key:
+            return (rec.get("resolved_version") or "").strip()
+    return ""
+
+
+def _should_skip(version: str, prev_version: str) -> bool:
+    """True when the resolved version is already the released one."""
+    if not version or not prev_version:
+        return False
+    return utils.normalize_version(_version_without_build(version)) == utils.normalize_version(
+        _version_without_build(prev_version)
+    )
+
 def _unpatched_build_reason(output: str | None, downloaded_version: str) -> str | None:
     """Return why a zero-exit patch CLI run must not be signed, or None to accept.
 
@@ -71,8 +114,17 @@ def _unpatched_build_reason(output: str | None, downloaded_version: str) -> str 
             )
     return None
 
-def run_build(app_name: str, source: str, arch: str = "universal") -> str:
-    """Build APK for specific architecture"""
+# Returned by run_build() when the store's latest version is already released.
+# Distinct from None (build failure) so main() can exit 0 without an APK.
+SKIPPED = object()
+
+
+def run_build(app_name: str, source: str, arch: str = "universal") -> str | None:
+    """Build APK for specific architecture.
+
+    Returns the signed APK path, None on failure, or SKIPPED when the store's
+    latest version is already released (nothing to build).
+    """
     download_files, name = downloader.download_required(source)
 
     # Log downloaded files for debugging
@@ -194,6 +246,19 @@ def run_build(app_name: str, source: str, arch: str = "universal") -> str:
         logging.error(f"❌ Failed to download APK for {app_name}")
         logging.error("All download sources failed. Skipping this app.")
         return None
+
+    # Skip the build when the store's latest version is already released.
+    # The download above is what resolves the version; patching, signing and
+    # uploading an identical APK would only burn quota and Actions minutes.
+    prev_version = _previous_version(app_name, source, arch)
+    if not _force_build() and _should_skip(version, prev_version):
+        logging.info(
+            f"⏭️ Unchanged: {app_name}/{source}/{arch} v{version} already released "
+            f"(previous v{prev_version}); skipping build."
+        )
+        print(f"⏭️ Unchanged: {app_name} v{version} already released; skipping build.")
+        input_apk.unlink(missing_ok=True)
+        return SKIPPED
 
     # Try the downloaded version first, then (if available) older compatible
     # versions from the patch set. This prevents a single bad/overstated
@@ -450,6 +515,18 @@ def run_build(app_name: str, source: str, arch: str = "universal") -> str:
     # If we got here, every candidate version failed.
     return None
 
+def _write_built_output(built: bool) -> None:
+    """Expose built=true/false to the workflow step via $GITHUB_OUTPUT."""
+    gh_output = getenv("GITHUB_OUTPUT", "")
+    if not gh_output:
+        return
+    try:
+        with open(gh_output, "a", encoding="utf-8") as fh:
+            fh.write(f"built={'true' if built else 'false'}\n")
+    except Exception as e:
+        logging.warning(f"Could not write built output to {gh_output}: {e}")
+
+
 def main():
     app_name = getenv("APP_NAME")
     source = getenv("SOURCE")
@@ -473,9 +550,14 @@ def main():
         
         # Build for each architecture
         built_apks = []
+        skipped_any = False
         for arch in arches:
             logging.info(f"🔨 Building {app_name} for {arch} architecture...")
             apk_path = run_build(app_name, source, arch)
+            if apk_path is SKIPPED:
+                skipped_any = True
+                print(f"⏭️ Skipped {arch}: version unchanged")
+                continue
             if apk_path:
                 built_apks.append(apk_path)
                 print(f"✅ Built {arch} version: {Path(apk_path).name}")
@@ -484,7 +566,12 @@ def main():
         print(f"\n🎯 Built {len(built_apks)} APK(s) for {app_name}:")
         for apk in built_apks:
             print(f"  📱 {Path(apk).name}")
+        # Tell the workflow whether an APK was produced (drives artifact upload).
+        _write_built_output(bool(built_apks))
         if not built_apks:
+            if skipped_any:
+                print("⏭️ All builds skipped (versions unchanged); nothing to upload.")
+                return
             logging.error(f"❌ No APKs built for {app_name}; failing the job.")
             exit(1)
         
@@ -492,9 +579,15 @@ def main():
         # Fallback to single universal build
         logging.warning("arch-config.json not found, building universal only")
         apk_path = run_build(app_name, source, "universal")
+        if apk_path is SKIPPED:
+            print("⏭️ Skipped: version unchanged; nothing to upload.")
+            _write_built_output(False)
+            return
         if apk_path:
             print(f"🎯 Final APK path: {apk_path}")
+            _write_built_output(True)
         else:
+            _write_built_output(False)
             logging.error(f"❌ No APK built for {app_name}; failing the job.")
             exit(1)
 

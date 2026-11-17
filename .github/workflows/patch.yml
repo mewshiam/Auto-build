@@ -93,11 +93,31 @@ jobs:
             sleep 5
           done
 
+      - name: Fetch Previous Manifest
+        env:
+          RELEASES_REPO: mewshiam/Auto-build-releases
+        run: |
+          rm -f prev-manifest.json
+          REL_JSON=$(curl -s "https://api.github.com/repos/${RELEASES_REPO}/releases/tags/latest" || true)
+          MANIFEST_URL=$(echo "$REL_JSON" | jq -r '.assets[]? | select(.name=="manifest.json") | .browser_download_url' 2>/dev/null || true)
+          if [ -n "$MANIFEST_URL" ] && [ "$MANIFEST_URL" != "null" ]; then
+            curl -sL -o prev-manifest.json "$MANIFEST_URL" || rm -f prev-manifest.json
+            echo "Previous manifest downloaded."
+          else
+            echo "No previous release/manifest (first run); building everything."
+          fi
+          PREV_VERSION=$(python3 scripts/prev_version.py prev-manifest.json "${{ matrix.app_name }}" "${{ matrix.source }}" "${{ matrix.arch }}" 2>/dev/null || true)
+          echo "PREV_VERSION=$PREV_VERSION" >> "$GITHUB_ENV"
+          echo "Previous version for ${{ matrix.app_name }}|${{ matrix.source }}|${{ matrix.arch }}: ${PREV_VERSION:-<none>}"
+
       - name: Build APK
+        id: build
         env:
           APP_NAME: ${{ matrix.app_name }}
           SOURCE: ${{ matrix.source }}
           ARCH: ${{ matrix.arch }}
+          PREV_VERSION: ${{ env.PREV_VERSION }}
+          FORCE_BUILD: ${{ inputs.force }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FLARESOLVERR_URL: http://localhost:8192/v1
         run: |
@@ -121,18 +141,21 @@ jobs:
           ls -la build_records/ 2>/dev/null || echo "(no records)"
 
       - name: Upload APK Artifact
+        if: steps.build.outputs.built == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: apk-${{ matrix.app_name }}-${{ matrix.source }}
           path: "*.apk"
+          retention-days: 1
 
       - name: Upload Build Records
-        if: always()
+        if: always() && steps.build.outputs.built == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: build-records-${{ matrix.app_name }}-${{ matrix.source }}
           path: build_records/
           if-no-files-found: ignore
+          retention-days: 1
 
   release:
     name: Publish Release
@@ -155,6 +178,9 @@ jobs:
         with:
           path: ./all-apks
           pattern: apk-*
+        # On an all-skipped day no apk-* artifact exists; keep going so the
+        # collect step can report 0 built and skip the release cleanly.
+        continue-on-error: true
 
       - name: Download All Build Records
         uses: actions/download-artifact@v4
@@ -244,6 +270,7 @@ jobs:
           name: prev-manifest
           path: prev-manifest.json
           if-no-files-found: ignore
+          retention-days: 1
 
   telegram:
     name: Post to Telegram
