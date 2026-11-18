@@ -5,5 +5,4 @@
 + Enable debug
 + Enable debug mode
 + Hide app icon
-+ MicroG integration
 + Unlimited RampUp time

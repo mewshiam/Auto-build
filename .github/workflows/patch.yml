@@ -398,7 +398,12 @@ jobs:
   telegram:
     name: Post to Telegram
     needs: release
-    if: needs.release.outputs.published == 'true'
+    # Do NOT gate on the release job's `published` output: when build-apps
+    # fails, release only runs via always(), and its outputs do not reach
+    # downstream jobs — the telegram job was skipped even with 10 new apps
+    # (run 44250459860). The script itself is the gatekeeper: it posts only
+    # new/changed APKs and exits 0 when there is nothing to post.
+    if: always() && needs.release.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
