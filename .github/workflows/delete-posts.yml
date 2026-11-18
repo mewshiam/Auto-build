@@ -1,0 +1,31 @@
+name: Delete Channel Posts
+
+on:
+  workflow_dispatch:
+    inputs:
+      message_ids:
+        description: 'Message ids to delete from the channel (comma-separated)'
+        required: true
+        default: '10,11,12,13,14,15,16,17,18,19,20,21,22,23'
+
+jobs:
+  delete-posts:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Dependencies
+        run: pip install requests
+
+      - name: Delete messages
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python scripts/delete_channel_posts.py "${{ inputs.message_ids }}"
