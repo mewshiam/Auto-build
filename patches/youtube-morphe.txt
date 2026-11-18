@@ -108,7 +108,6 @@
 + SponsorBlock
 + Spoof app version
 + Spoof device dimensions
-+ Spoof signature
 + Spoof video streams
 + Swipe controls
 + Theme
