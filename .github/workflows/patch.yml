@@ -240,6 +240,8 @@ jobs:
 
       - name: Collect previous manifest and detect changes
         id: check-apks
+        env:
+          FORCE_BUILD: ${{ inputs.force }}
         run: |
           # Fetch the PREVIOUS manifest from the PUBLIC releases repo BEFORE
           # the release is updated, so the Telegram job can tell which
@@ -272,20 +274,28 @@ jobs:
           except Exception:
               prev = {}
           changed = []
+          all_keys = []
           for f in sorted(glob.glob("build_records/*.json")):
               try:
                   rec = json.load(open(f, encoding="utf-8"))
               except Exception:
                   continue
               key = rec.get("key", "")
-              if key and prev.get(key) != rec.get("resolved_version", ""):
-                  changed.append(key)
+              if key:
+                  all_keys.append(key)
+                  if prev.get(key) != rec.get("resolved_version", ""):
+                      changed.append(key)
+          # A forced run publishes + posts even when nothing changed
+          # version-wise (used to re-post after a missed post).
+          force = os.environ.get("FORCE_BUILD", "") == "true"
+          if force:
+              changed = sorted(set(all_keys))
           with open("changed.json", "w", encoding="utf-8") as fh:
               json.dump(changed, fh)
           n_records = len(glob.glob("build_records/*.json"))
           print(f"Records on release: {n_records}; new/changed: {len(changed)}")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
-              fh.write("published=true\n" if changed else "published=false\n")
+              fh.write("published=true\n" if (changed or force) else "published=false\n")
           EOF
 
       - name: Build manifest.json and release notes
@@ -456,7 +466,10 @@ jobs:
               if rec.get("key") in changed and rec.get("apk"):
                   apks.append(rec["apk"])
           with open("/tmp/changed_apks.txt", "w", encoding="utf-8") as fh:
-              fh.write("\n".join(apks))
+              # Trailing newline is required: `while read` skips the last
+              # line of a file that does not end with one — the first
+              # rewired run lost the youtube post to exactly this.
+              fh.write("\n".join(apks) + "\n" if apks else "")
           print("APKs to download:", apks)
           EOF
           if [ "$FORCE_POST" = "1" ]; then
