@@ -98,6 +98,9 @@ DISPLAY_NAMES = {
     "xodo": "Xodo",
     "fotmob": "FotMob",
     "sofascore": "Sofascore",
+    "discord": "Discord",
+    "twitch": "Twitch",
+    "truecaller": "Truecaller",
 }
 
 

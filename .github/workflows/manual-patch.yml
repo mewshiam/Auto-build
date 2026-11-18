@@ -1,7 +1,8 @@
 name: Manual Single-App Build
 
-# Build one app on demand and upload the APK as an artifact only.
-# No release update, no Telegram post.
+# Build one app on demand and upload the APK to the public releases
+# repo (tag "manual"). No release update, no Telegram post.
+# No Actions artifacts are used anywhere in this workflow.
 on:
   workflow_dispatch:
     inputs:
@@ -91,8 +92,16 @@ jobs:
           echo "Building ${{ inputs.app_name }} with ${{ inputs.source }} for ${{ inputs.architecture }}..."
           python -m src
 
-      - name: Upload APK Artifact
-        uses: actions/upload-artifact@v4
+      - name: Upload APK to public release (tag manual)
+        uses: softprops/action-gh-release@v2
         with:
-          name: manual-apk-${{ inputs.app_name }}-${{ inputs.architecture }}
-          path: "*.apk"
+          repository: mewshiam/Auto-build-releases
+          token: ${{ secrets.RELEASES_PAT }}
+          tag_name: manual
+          # No name/body: never touch release metadata.
+          # make_latest: false — manual builds must not become the
+          # repository's "latest" release.
+          files: |
+            *.apk
+          make_latest: false
+          generate_release_notes: false

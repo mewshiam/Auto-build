@@ -20,7 +20,7 @@ definitions (`apps/`, `sources/`), the patch-selection files
 (`patches/`) and the public signing keystore are taken from that
 project, with thanks. The changes here are:
 
-- a curated 26-app list focused on apps Iranian users actually use,
+- a curated 14-app list focused on apps Iranian users actually use,
 - GitHub Releases in the public
   [mewshiam/Auto-build-releases](https://github.com/mewshiam/Auto-build-releases)
   repo instead of GitLab releases (tag `latest`),
@@ -34,18 +34,26 @@ project, with thanks. The changes here are:
    06:00 UTC (and can be triggered manually). It builds a matrix from
    `patch-config.json` × `arch-config.json`, downloads the base APK from
    APKMirror / APKPure / Uptodown / Aptoide (via FlareSolverr), patches
-   it with the Morphe/ReVanced CLI, and signs it with the public
-   keystore in `keystore/public.jks`.
-2. **Release** — all built APKs plus `manifest.json` (app, source, arch,
-   version per build) and the release notes are published to the GitHub
-   Release with tag `latest` on the **public**
+   it with the Morphe/ReVanced CLI, and signs it with the **private**
+   keystore (decoded in CI from the `SIGNING_KEYSTORE_BASE64` secret;
+   the public keystore in `keystore/public.jks` is only the fallback
+   for local runs). Each built APK and its build record are uploaded
+   **straight to the public releases repo** (tag `latest`) — no GitHub
+   Actions artifacts are used anywhere, so the 500 MB artifact storage
+   quota can never block a build.
+2. **Release** — the release job downloads the build records from the
+   public release, rebuilds the **cumulative** `manifest.json` (app,
+   source, arch, version per build — apps skipped one day stay in it),
+   and publishes `manifest.json` + release notes (`body.txt`, new /
+   changed apps only) + the previous manifest (`prev-manifest.json`)
+   to the GitHub Release with tag `latest` on the **public**
    [mewshiam/Auto-build-releases](https://github.com/mewshiam/Auto-build-releases)
-   repository (using the `RELEASES_PAT` secret), replacing the previous
-   assets. This repo stays private; only the releases repo is public,
-   so download links in the Telegram posts work for everyone.
-3. **Telegram** — `scripts/telegram_post.py` compares the new builds
-   against the previous release manifest and posts **only the apps
-   whose version changed** (no daily spam). Each post carries:
+   repository (using the `RELEASES_PAT` secret). This repo stays
+   private; only the releases repo is public, so download links in the
+   Telegram posts work for everyone.
+3. **Telegram** — `scripts/telegram_post.py` downloads **only the
+   APKs that are new or changed** vs the previous manifest and posts
+   them to the channel. Each post carries:
    - the app icon (extracted from the APK with `aapt2`),
    - the enabled patches (the `+` lines of `patches/<app>-<source>.txt`),
    - the patch date (Shamsi date, Asia/Tehran),
@@ -61,36 +69,24 @@ APKs for apps like YouTube or Instagram are bigger than that. So:
 - APK **> 50 MB** → the icon is sent as a photo with the same caption
   plus a download link to the GitHub Release asset.
 
-## Apps (26)
+## Apps (14)
 
 | App | Patch source |
 | --- | --- |
 | YouTube | morphe |
 | YouTube Music | morphe |
-| Spotify | revanced |
 | SoundCloud | Hoo |
 | Instagram | piko |
 | TikTok | icysymmetra |
 | X | piko |
-| Threads | chiggi |
-| Facebook | hushfacebook |
-| Pinterest | hushpinterest |
-| Telegram | paresh |
-| Google Photos | akash-photos |
-| Lightroom | Hoo |
+| Pinterest | binarymend |
+| Telegram | rushiranpise |
 | CamScanner | Hoo |
 | Duolingo | Hoo |
-| Prime Video | Hoo |
-| Disney+ | aimal |
-| Gboard | jasonwu1994 |
-| Google Maps | bearinmindcat |
-| Proton VPN | Hoo |
-| Windscribe | rushiranpise-dev |
 | WPS Office | Hoo |
-| RAR | rushiranpise |
-| Xodo | Hoo |
-| FotMob | Hoo |
-| Sofascore | Hoo |
+| Discord | venusisjaded |
+| Twitch | lurk |
+| Truecaller | heval |
 
 ## Required secrets
 
@@ -101,6 +97,10 @@ Set these in the repository Settings → Secrets and variables → Actions:
 | `TELEGRAM_BOT_TOKEN` | Token of the Telegram bot (from @BotFather). |
 | `TELEGRAM_CHAT_ID` | The channel: `-1003737844626` (or `@underground_typeshit`). A public channel `@username` or a `-100...` id both work. |
 | `RELEASES_PAT` | A personal access token (classic, `repo` scope) that can write releases on `mewshiam/Auto-build-releases`. The release step fails without it — the build itself still runs, but no APKs are published. |
+| `SIGNING_KEYSTORE_BASE64` | The private signing keystore (PKCS12), base64-encoded. All APKs are signed with this one key so updates install cleanly; the workflow fails loudly if it is missing instead of silently falling back to the public keystore. |
+| `SIGNING_KEYSTORE_PASSWORD` | Password of the private keystore. |
+| `SIGNING_KEY_ALIAS` | Key alias inside the keystore (`autobuild`). |
+| `SIGNING_KEY_PASSWORD` | Password of the signing key itself. |
 
 The bot **must be an admin of the channel** with permission to post
 messages. If either Telegram secret is missing, the Telegram step prints a
@@ -126,8 +126,8 @@ To remove an app, delete its entries from both JSON files.
   all apps, or a single app (`app` input). `force` re-posts to
   Telegram even when the version is unchanged.
 - **Actions → Manual Single-App Build → Run workflow**: builds one
-  app and uploads the APK as a workflow artifact only (no release,
-  no Telegram post).
+  app and uploads the APK to the public releases repo (tag `manual`,
+  no release update, no Telegram post).
 
 ## Local build
 
@@ -156,9 +156,11 @@ python scripts/telegram_post.py
 ## Costs and limits
 
 - This build repository is **private**: the free plan includes 2,000
-  Actions minutes/month; the pipeline builds ~27 APKs a day, so keep
-  the app list short if minutes run low. The releases repository is
-  public, so downloads cost nothing and need no access.
+  Actions minutes/month; the pipeline builds 15 matrix entries a day,
+  so keep the app list short if minutes run low. The releases
+  repository is public, so downloads cost nothing and need no access.
+- No GitHub Actions artifacts are used anywhere in the pipeline, so
+  the 500 MB free artifact storage quota cannot block uploads.
 - GitHub Releases have no practical size limit for these APKs.
 - Telegram Bot API: 50 MB per document (see above).
 
