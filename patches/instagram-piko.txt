@@ -6,7 +6,6 @@
 + Customise story ring size
 + Customise story timestamp
 + Customize navigation bar
-+ Disable Play Store updates
 + Disable Reels scrolling
 + Disable ads
 + Disable comments
@@ -57,3 +56,13 @@
 + Save Instants
 + Save deleted messages
 + Save media comment
++ Theme
++ Unlock developer options
++ View DMs anonymously
++ View live anonymously
++ View stories anonymously
++ View story mentions
+
+# Disabled on purpose: sets versionCode to max, so a later channel update
+# would be refused as a downgrade (user would have to uninstall first).
+- Disable Play Store updates

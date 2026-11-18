@@ -58,3 +58,22 @@
 + Send long messages
 + Server info
 + Show device indicators
++ Show file sizes when attaching
++ Show hidden channels
++ Show owner and mod tags
++ Show timeout duration
++ Skip delete confirmation
++ Skip pin confirmation
++ Tap mentions to open profiles
++ Translate messages
++ Unlock Discord experiments
++ Unlock Nitro themes
++ Unlock app icons
++ Use your phone's emojis
++ Use your phone's font
++ User activity notifications
++ User and server reviews
++ Venus button on profile bar
++ Venus settings
++ View raw data
++ Voice channel options

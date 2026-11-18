@@ -15,7 +15,6 @@
 + Chat timestamps
 + Clean share links
 + Clip download
-+ Clone app
 + Compact chat
 + Default startup tab
 + Default video quality

@@ -1,7 +1,59 @@
-+ Music ads
-+ Background playback
-+ MicroG support
-+ Premium audio controls
-+ Disable auto captions
-+ Hide ads
++ A-B loop
++ Android Auto
++ App refresh rate
++ Change header
++ Change installer source
++ Change miniplayer color
++ Change start page
++ Check watch history domain name resolution
++ Crossfade
 + Custom branding
++ Custom font
++ Disable DRC audio
++ Disable QUIC protocol
++ Disable audio ducking
++ Disable auto captions
++ Disable dislike redirection
++ Downloads
++ Enable audio/video switch
++ Enable debugging
++ Enable exclusive audio playback
++ Enable forced miniplayer
++ Enable swipe to dismiss miniplayer
++ Force original audio
++ Force portrait orientation
++ GmsCore support
++ Hide ads
++ Hide buttons
++ Hide flyout menu components
++ Hide layout components
++ Hide music action buttons
++ Jam queue sharing
++ Media notification controls
++ Miniplayer previous and next buttons
++ Navigation bar
++ Network proxy
++ Open system share sheet
++ Pause when muted
++ Play albums songs
++ Playback speed
++ Playlist tags
++ Playlist track tap action
++ PoToken provider
++ Remember repeat state
++ Remember shuffle state
++ Remember video quality
++ Remove background playback restrictions
++ Remove viewer discretion dialog
++ Return YouTube Dislike
++ Sanitize sharing links
++ Scrobbling
++ Settings menu filter
++ Skip silence
++ SoundProof
++ SponsorBlock
++ Spoof app version
++ Spoof signature
++ Spoof video streams
++ Theme
++ Third-party lyrics

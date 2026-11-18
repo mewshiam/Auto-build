@@ -22,7 +22,6 @@
 + Customize side bar items
 + Customize timeline top bar
 + Delete from database
-+ Disable Play Store updates
 + Disable auto timeline scroll on launch
 + Disable chirp font
 + Download patch
@@ -58,3 +57,22 @@
 + Native downloader
 + Native reader mode
 + Native translator
++ No shortened URL
++ Pause search suggestions
++ Remove Ads
++ Remove premium upsell
++ Remove search suggestions
++ Remove view count
++ Restore legacy follower lists
++ Round off numbers
++ Selectable Text
++ Share Tweet as Image
++ Show changelogs
++ Show poll results
++ Show post source label
++ Show sensitive media
++ Support external downloader
+
+# Disabled on purpose: sets versionCode to max, so a later channel update
+# would be refused as a downgrade (user would have to uninstall first).
+- Disable Play Store updates
