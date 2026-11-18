@@ -256,6 +256,12 @@ jobs:
           else
             echo "No previous release/manifest (first run)."
           fi
+          # Always leave a prev-manifest.json on disk (possibly empty) so
+          # the manifest step and the softprops upload below never fail on
+          # a missing file when the release has no manifest yet.
+          if [ ! -f prev-manifest.json ]; then
+            echo '{"entries": []}' > prev-manifest.json
+          fi
           # published=true iff at least one record on the release is NEW or
           # CHANGED vs the previous manifest (same key + resolved_version
           # comparison as the matrix skip logic). The changed keys are saved
