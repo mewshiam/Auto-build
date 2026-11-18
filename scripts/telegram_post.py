@@ -315,6 +315,19 @@ def icon_to_jpeg(png_bytes: bytes):
         return None
 
 
+def repo_icon(app: str):
+    """Play Store icon bundled in the repo (icons/<app>.png), used when the
+    APK's own icon is not a usable image (e.g. adaptive-icon XML, which
+    Pillow cannot read and Telegram rejects). Returns bytes or None."""
+    path = Path("icons") / f"{app}.png"
+    try:
+        if path.is_file():
+            return path.read_bytes()
+    except Exception:
+        pass
+    return None
+
+
 def enabled_patches(app: str, source: str):
     """'+' lines of patches/<app>-<source>.txt with {...} options stripped.
     Returns None when the file is missing (caller prints the default line)."""
@@ -462,6 +475,12 @@ def main() -> int:
         url = f"https://github.com/{releases_repo}/releases/download/{tag}/{apk.name}"
         icon_png, _ = extract_icon(apk)
         thumb_jpeg = icon_to_jpeg(icon_png) if icon_png else None
+        if thumb_jpeg is None:
+            # Adaptive-icon APKs (e.g. Morphe YouTube) expose only an XML
+            # icon: fall back to the bundled Play Store icon.
+            repo = repo_icon(app)
+            if repo:
+                thumb_jpeg = icon_to_jpeg(repo)
 
         if size <= MAX_DOCUMENT_BYTES:
             caption = build_caption(app, source, version, date_str, url,
@@ -485,12 +504,20 @@ def main() -> int:
             caption = build_caption(app, source, version, date_str, url,
                                     with_link=True)
             print(f"Posting {apk.name} as photo+link ({size // 1024} KB > 50 MB)...")
-            if icon_png:
+            if thumb_jpeg:
                 result = tg_post(
                     token, "sendPhoto",
-                    files={"photo": (f"{app}.png", io.BytesIO(icon_png), "image/png")},
+                    files={"photo": (f"{app}.jpg", io.BytesIO(thumb_jpeg), "image/jpeg")},
                     data={"chat_id": chat_id, "caption": caption},
                 )
+                if not result.get("ok"):
+                    # The photo failed (e.g. Telegram rejected the image):
+                    # never lose the post over it — send the text version.
+                    print(f"  photo post failed ({result.get('description', 'unknown error')}); retrying as text message...")
+                    result = tg_post(
+                        token, "sendMessage",
+                        data={"chat_id": chat_id, "text": caption},
+                    )
             else:
                 result = tg_post(
                     token, "sendMessage",
