@@ -47,21 +47,26 @@ def _is_cloudflare_challenge(status_code: int, text: str) -> bool:
     return any(m in text for m in markers)
 
 
-def solve(url: str, timeout: int = 60) -> dict | None:
+def solve(url: str, timeout: int = 60, wait_seconds: int = 0) -> dict | None:
     """Solve Cloudflare challenge via FlareSolverr.
 
     Returns dict with 'html', 'cookies', 'user_agent', or None on failure.
+    ``wait_seconds`` asks FlareSolverr to let the page settle after load
+    (e.g. so JS-rendered tables/links appear) before capturing HTML.
     """
     if not _is_available():
         logging.debug("FlareSolverr not available, skipping bypass")
         return None
 
     try:
-        payload = json.dumps({
+        body = {
             "cmd": "request.get",
             "url": url,
             "maxTimeout": timeout * 1000,
-        }).encode("utf-8")
+        }
+        if wait_seconds:
+            body["waitInSeconds"] = wait_seconds
+        payload = json.dumps(body).encode("utf-8")
         req = urllib.request.Request(
             _flaresolverr_url(),
             data=payload,

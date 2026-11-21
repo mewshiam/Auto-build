@@ -68,7 +68,7 @@ def _cf_get(url, **kwargs):
         """
         from src import flaresolverr
 
-        result = flaresolverr.solve(url, timeout=60)
+        result = flaresolverr.solve(url, timeout=60, wait_seconds=5)
         if result and result.get("html"):
             for name, value in result.get("cookies", {}).items():
                 session.cookies.set(name, value, domain=".apkmirror.com")
@@ -572,6 +572,18 @@ def get_download_link(version: str, app_name: str, config: dict, arch: str = Non
         table = found_soup.find('div', class_='variants-table')
         if table:
             rows = table.find_all('div', class_='table-row')
+    if not rows:
+        # Markup drift fallback: any element whose class mentions a row,
+        # or table rows, that carries a download-ish link.
+        rows = found_soup.find_all(
+            lambda tag: tag.name in ('div', 'li', 'tr')
+            and any('row' in c for c in (tag.get('class') or []))
+        )
+    if not rows:
+        rows = [
+            el for el in found_soup.find_all(['div', 'li', 'tr'])
+            if el.find('a', href=lambda h: h and ('download' in h.lower() or '/variant' in h.lower()))
+        ]
     download_page_url = None
     
     def _row_matches(row_text: str) -> bool:
@@ -619,12 +631,22 @@ def get_download_link(version: str, app_name: str, config: dict, arch: str = Non
     def _extract_row_link(row) -> str | None:
         for a in row.find_all('a', href=True):
             href = a['href']
+            if href.endswith('#disqus_thread'):
+                continue
             if '-android-apk-download' in href or href.rstrip('/').endswith('-download'):
-                if not href.endswith('#disqus_thread'):
-                    return base_url + href
+                return _abs_url(href)
         link = row.find('a', class_='accent_color')
         if link and 'href' in link.attrs and not link['href'].endswith('#disqus_thread'):
-            return base_url + link['href']
+            return _abs_url(link['href'])
+        # Broader fallback: any in-row link that looks like a variant /
+        # download target (APKMirror markup drifts between app pages).
+        for a in row.find_all('a', href=True):
+            href = a['href']
+            if href.endswith('#disqus_thread'):
+                continue
+            low = href.lower()
+            if 'download' in low or '/variant' in low or low.endswith(('.apk', '.apkm', '.xapk')):
+                return _abs_url(href)
         return None
 
     # Try to find exact version match first
