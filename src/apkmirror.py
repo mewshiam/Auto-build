@@ -578,17 +578,33 @@ def get_download_link(version: str, app_name: str, config: dict, arch: str = Non
         r = row_text.lower()
         if 'variant' in r and 'arch' in r and 'version' in r:
             return False  # Skip header row
-            
+
+        # Type: APK and BUNDLE are interchangeable here. APKMirror labels
+        # many modern apps BUNDLE even when the config says APK (and vice
+        # versa); the build merges split bundles via APKEditor either way.
         c_type = (config.get('type') or '').lower()
-        if c_type and c_type not in r:
-            return False
-        
-        t_arch = (target_arch or 'universal').lower()
-        if t_arch in ['universal', 'noarch']:
-            if not any(a in r for a in ['universal', 'noarch', 'arm64-v8a', 'armeabi-v7a', 'arm64', 'arm']):
+        if c_type in ('apk', 'bundle'):
+            if 'apk' not in r and 'bundle' not in r:
                 return False
-        elif t_arch not in r:
+        elif c_type and c_type not in r:
             return False
+
+        # Arch: a universal/noarch row works for any target. Otherwise match
+        # on the individual ABI tokens, so compound targets like
+        # 'arm64-v8a + armeabi' match rows listing those ABIs.
+        t_arch = (target_arch or 'universal').lower()
+        if 'universal' in r or 'noarch' in r:
+            pass
+        elif t_arch in ['universal', 'noarch', '']:
+            if not any(a in r for a in ['arm64-v8a', 'armeabi-v7a', 'arm64', 'armeabi']):
+                return False
+        else:
+            want = [a for a in ('arm64-v8a', 'armeabi-v7a', 'arm64', 'armeabi', 'x86_64', 'x86') if a in t_arch]
+            if want:
+                if not any(a in r for a in want):
+                    return False
+            elif t_arch not in r:
+                return False
 
         c_dpi = (config.get('dpi') or 'nodpi').lower()
         if c_dpi in ['nodpi', '120-640dpi', 'all', '']:
@@ -641,6 +657,23 @@ def get_download_link(version: str, app_name: str, config: dict, arch: str = Non
                             logging.warning(f"Using variant {actual_version} (criteria match)")
                         break
     
+    # Last resort: any variant row with a download link and a version
+    # number. Better to attempt the closest variant than to fail the
+    # download outright when APKMirror's labels drift from the config.
+    if not download_page_url:
+        for row in rows:
+            row_text = row.get_text()
+            if 'variant' in row_text.lower() and 'arch' in row_text.lower():
+                continue
+            if re.search(r'\d+(\.\d+)+', row_text):
+                download_page_url = _extract_row_link(row)
+                if download_page_url:
+                    logging.warning(
+                        f"No criteria-matching variant for {app_name} {version}; "
+                        f"falling back to first variant row: {row_text[:80]!r}"
+                    )
+                    break
+
     if not download_page_url:
         logging.error(f"No variant found for {app_name} {version} with criteria {criteria}")
         # Debug: log what rows we found
