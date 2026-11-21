@@ -1,9 +1,9 @@
 {
-    "org": "wps-software-pte-ltd",
-    "name": "wps-office-pdf",
-    "type": "APK",
-    "arch": "universal",
-    "dpi": "nodpi",
-    "package": "cn.wps.moffice_eng",
-    "version": ""
+  "org": "wps-software-pte-ltd",
+  "name": "wps-office-pdf",
+  "type": "APK",
+  "arch": "universal",
+  "dpi": "nodpi",
+  "package": "cn.wps.moffice_eng",
+  "version": "26.11.0"
 }

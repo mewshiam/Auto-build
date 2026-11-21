@@ -57,37 +57,66 @@ def _cf_get(url, **kwargs):
             return rendered
         return None
 
+    def _via_flaresolverr():
+        """Solve the Cloudflare challenge via FlareSolverr (CI Docker service).
+
+        Trawl is not provisioned in the Auto-build workflow, but FlareSolverr
+        is (it already backs APKPure/Uptodown/etc.). When APKMirror serves a
+        Turnstile challenge, render the page through FlareSolverr's browser,
+        sync the clearance cookies to the session, and return a response-like
+        object so the normal APKMirror scraping can continue.
+        """
+        from src import flaresolverr
+
+        result = flaresolverr.solve(url, timeout=60)
+        if result and result.get("html"):
+            for name, value in result.get("cookies", {}).items():
+                session.cookies.set(name, value, domain=".apkmirror.com")
+            logging.info("APKMirror page obtained through FlareSolverr")
+            return flaresolverr.FlareSolverrResponse(
+                url=result.get("url", url),
+                html=result["html"],
+                cookies=result.get("cookies", {}),
+            )
+        return None
+
+    def _via_browser():
+        """Try trawl first, then FlareSolverr, to get past a Cloudflare challenge."""
+        for via in (_via_trawl, _via_flaresolverr):
+            try:
+                rendered = via()
+                if rendered:
+                    return rendered
+            except Exception as exc:
+                logging.debug("APKMirror browser fallback failed: %s", exc)
+        return None
+
     def _is_challenge(response) -> bool:
         if response.status_code != 403:
             return False
         body = response.text[:2000].lower()
         return response.headers.get("cf-mitigated") == "challenge" or "cloudflare" in body
 
-    # If a previous request needed trawl, try direct first (cookies may hold),
-    # then fall back to trawl without giving up on APKMirror.
+    # If a previous request needed a browser, try direct first (cookies may
+    # hold), then fall back to the browser services without giving up.
     if _use_trawl:
         response = session.get(url, **kwargs)
         if not _is_challenge(response):
             return response
-        try:
-            rendered = _via_trawl()
-            if rendered:
-                return rendered
-        except Exception as exc:
-            logging.debug("APKMirror browser-service retry failed: %s", exc)
+        rendered = _via_browser()
+        if rendered:
+            return rendered
 
     response = session.get(url, **kwargs)
     if _is_challenge(response):
-        # CI jobs provide Trawl, the same browser-rendering service used by
-        # rvb.  It supplies ordinary page HTML/cookies; if it is absent or
-        # cannot obtain a page, preserve the existing provider fallback.
-        try:
-            rendered = _via_trawl()
-            if rendered:
-                _use_trawl = True
-                return rendered
-        except Exception as exc:
-            logging.debug("APKMirror browser-service fallback failed: %s", exc)
+        # A browser-rendering service (trawl if provisioned, else the
+        # FlareSolverr Docker service the workflow runs) supplies ordinary
+        # page HTML/cookies past the Turnstile challenge. If neither can
+        # obtain a page, preserve the existing provider fallback.
+        rendered = _via_browser()
+        if rendered:
+            _use_trawl = True
+            return rendered
         _blocked_by_cloudflare = True
         logging.warning(
             "APKMirror served a Cloudflare challenge; skipping APKMirror "

@@ -1,0 +1,4 @@
++ Disable dynamic app icon
++ Enable debug mode
++ Unlimited RampUp time
++ Unlock premium
