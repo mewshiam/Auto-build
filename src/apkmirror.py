@@ -479,7 +479,19 @@ def get_download_link(version: str, app_name: str, config: dict, arch: str = Non
                     if response.status_code == 200:
                         soup = BeautifulSoup(response.content, "html.parser")
                         page_text = soup.get_text()
-                        
+
+                        # APKMirror serves its 404 page with HTTP 200 through
+                        # FlareSolverr, and the page echoes the requested URL
+                        # (which contains the version string), so a naive
+                        # version-in-text check false-positives on it. Reject
+                        # APKMirror's error page explicitly.
+                        title_text_404 = (soup.find('title').get_text() if soup.find('title') else '')
+                        if 'whoops' in page_text.lower() and (
+                            '404' in title_text_404 or '404' in page_text[:2000]
+                        ):
+                            logging.info(f"APKMirror 404 page (via 200) for {url}; treating as not found")
+                            continue
+
                         # VALIDATION: Check if this page is for our EXACT version
                         # Check multiple possible version formats
                         version_checks = [
@@ -488,6 +500,15 @@ def get_download_link(version: str, app_name: str, config: dict, arch: str = Non
                             current_ver_str,  # 6-6-build-002 (if stripped)
                             ".".join(version_parts[:i])  # 6.6 (if stripped)
                         ]
+                        # APKMirror sometimes drops channel suffixes like
+                        # -stable from the displayed version (351.11-stable
+                        # listed as 351.11). Accept the suffix-stripped form.
+                        _suffix_stripped = re.sub(
+                            r'-(stable|beta|alpha|release|prod|final)$', '', version, flags=re.I
+                        )
+                        if _suffix_stripped != version:
+                            version_checks.append(_suffix_stripped)
+                            version_checks.append(_suffix_stripped.replace('.', '-'))
                         
                         # Add build suffix format if we have a build number
                         if build_number:
