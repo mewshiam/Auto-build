@@ -363,14 +363,28 @@ jobs:
                   "resolved_version": rec.get("resolved_version", ""),
               }
           entries = [by_key[k] for k in sorted(by_key)]
-          with open("manifest.json", "w", encoding="utf-8") as fh:
-              json.dump({"entries": entries}, fh, indent=2)
-          print(f"Wrote manifest.json with {len(entries)} entries (cumulative)")
           # Release notes list ONLY the new/changed apps this run.
           try:
               changed = set(json.load(open("changed.json", encoding="utf-8")))
           except Exception:
               changed = set()
+          # Embed this run's id and the changed-key list in the manifest
+          # itself. The Telegram job reads "changed" from this single
+          # asset (verifying run_id freshness with retries) instead of
+          # diffing manifest.json against prev-manifest.json: two assets
+          # uploaded seconds earlier propagate through the CDN at
+          # different rates, so a stale prev-manifest made already-posted
+          # apps look changed again and produced duplicate posts
+          # (SoundCloud x3, Discord x2 on 2026-11-21).
+          import os
+          manifest_obj = {
+              "entries": entries,
+              "run_id": os.environ.get("GITHUB_RUN_ID", ""),
+              "changed": sorted(changed),
+          }
+          with open("manifest.json", "w", encoding="utf-8") as fh:
+              json.dump(manifest_obj, fh, indent=2)
+          print(f"Wrote manifest.json with {len(entries)} entries (cumulative)")
           lines = ["📦 بیلد جدید اپ‌های پچ‌شده", ""]
           for e in entries:
               if e["key"] not in changed:
@@ -423,18 +437,44 @@ jobs:
           # the NEW manifest, prev-manifest.json is the one from before
           # this run. Both are release assets now (no artifacts anywhere).
           mkdir -p prev-manifest release-apks build_records
-          REL_JSON=$(curl -s "https://api.github.com/repos/${RELEASES_REPO}/releases/tags/latest")
-          echo "$REL_JSON" > /tmp/release.json
-          for asset in manifest.json prev-manifest.json; do
-            URL=$(echo "$REL_JSON" | jq -r --arg a "$asset" '.assets[]? | select(.name==$a) | .browser_download_url')
-            if [ -n "$URL" ] && [ "$URL" != "null" ]; then
-              DEST="$asset"
-              [ "$asset" = "prev-manifest.json" ] && DEST="prev-manifest/prev-manifest.json"
-              curl -sL -o "$DEST" "$URL" && echo "Downloaded $asset"
+          # Fetch manifest.json with a freshness check: the release job
+          # uploaded it seconds ago and the CDN may still serve the
+          # previous run's copy. The manifest carries this run's id;
+          # retry (re-reading the release JSON each time, since asset
+          # URLs change on re-upload) until it matches. Posting from a
+          # stale manifest re-posts last run's apps (duplicates), so if
+          # freshness cannot be confirmed we skip posting this run.
+          MANIFEST_FRESH=""
+          for attempt in $(seq 1 18); do
+            REL_JSON=$(curl -s "https://api.github.com/repos/${RELEASES_REPO}/releases/tags/latest")
+            echo "$REL_JSON" > /tmp/release.json
+            MURL=$(echo "$REL_JSON" | jq -r '.assets[]? | select(.name=="manifest.json") | .browser_download_url')
+            if [ -n "$MURL" ] && [ "$MURL" != "null" ]; then
+              curl -sL -o manifest.json "$MURL" || true
+              MRUN=$(jq -r '.run_id // ""' manifest.json 2>/dev/null || echo "")
+              if [ "$MRUN" = "$GITHUB_RUN_ID" ]; then
+                echo "manifest.json is fresh for run $GITHUB_RUN_ID (attempt $attempt)"
+                MANIFEST_FRESH="1"
+                break
+              fi
+              echo "manifest.json run_id '$MRUN' != current '$GITHUB_RUN_ID' (attempt $attempt); waiting for CDN propagation"
             else
-              echo "Asset $asset not on release"
+              echo "manifest.json asset not listed yet (attempt $attempt)"
             fi
+            sleep 10
           done
+          if [ -z "$MANIFEST_FRESH" ]; then
+            echo "WARNING: could not confirm a fresh manifest.json; skipping Telegram posts this run to avoid duplicates."
+            echo '{"entries": [], "changed": []}' > manifest.json
+          fi
+          # prev-manifest.json is still fetched for telegram_post.py's
+          # secondary same-version guard.
+          PURL=$(echo "$REL_JSON" | jq -r '.assets[]? | select(.name=="prev-manifest.json") | .browser_download_url')
+          if [ -n "$PURL" ] && [ "$PURL" != "null" ]; then
+            curl -sL -o prev-manifest/prev-manifest.json "$PURL" && echo "Downloaded prev-manifest.json"
+          else
+            echo "Asset prev-manifest.json not on release"
+          fi
           # No previous manifest (first run ever): write an empty one so
           # telegram_post.py posts everything instead of falling back to
           # the NEW manifest (which would skip everything as "unchanged").
@@ -467,9 +507,15 @@ jobs:
                   return {k: (v.get("resolved_version") or "") for k, v in entries.items()}
               return {e.get("key", ""): (e.get("resolved_version") or "")
                       for e in entries if isinstance(e, dict) and e.get("key")}
-          new = load_manifest("manifest.json")
-          prev = load_manifest("prev-manifest/prev-manifest.json")
-          changed = {k for k, v in new.items() if prev.get(k) != v}
+          # The release job embeds this run's changed keys in
+          # manifest.json (verified fresh by run_id in the fetch step).
+          # Diffing manifest vs prev-manifest here raced CDN
+          # propagation and re-posted already-posted apps.
+          try:
+              manifest_obj = json.load(open("manifest.json", encoding="utf-8"))
+              changed = set(manifest_obj.get("changed", []))
+          except Exception:
+              changed = set()
           print("Changed keys:", sorted(changed))
           apks = []
           for f in sorted(glob.glob("build_records/*.json")):
