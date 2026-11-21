@@ -699,13 +699,60 @@ def get_download_link(version: str, app_name: str, config: dict, arch: str = Non
             logging.info(f"URL:{response.url} [{content_size}/{content_size}] -> Download Page")
             soup = BeautifulSoup(response.content, "html.parser")
 
-            button = soup.find('a', id='download-link')
-            if button:
-                return base_url + button['href']
+            link = _extract_final_download_link(soup, response)
+            if link:
+                return link
+            logging.warning(
+                "APKMirror download page had no extractable download link "
+                f"for {app_name} {version}"
+            )
     except Exception as e:
         logging.error(f"Error in download flow: {e}")
 
     return None
+
+
+def _extract_final_download_link(soup, response) -> str | None:
+    """Extract the actual APK/bundle URL from an APKMirror download page.
+
+    The canonical anchor is ``a#download-link``, but when the page is
+    rendered through FlareSolverr the link is sometimes only present in a
+    meta-refresh or a script/redirect. Try several patterns before giving
+    up, so a rendered interstitial does not lose the download.
+    """
+    button = soup.find('a', id='download-link')
+    if button and button.get('href'):
+        return _abs_url(button['href'])
+
+    # Meta refresh: <meta http-equiv="refresh" content="0;url=...">
+    meta = soup.find('meta', attrs={'http-equiv': re.compile(r'refresh', re.I)})
+    if meta and meta.get('content'):
+        m = re.search(r'url\s*=\s*([^;\s]+)', meta['content'], re.I)
+        if m:
+            return _abs_url(m.group(1).strip('\'"'))
+
+    # Any anchor pointing at an APK/bundle file or APKMirror's download
+    # endpoint (download.php / download/?key=...).
+    for a in soup.find_all('a', href=True):
+        href = a['href']
+        low = href.lower()
+        if low.endswith(('.apk', '.apkm', '.xapk', '.apks')) or 'download.php' in low:
+            return _abs_url(href)
+
+    # Script-embedded URLs (JS redirect / countdown target).
+    text = response.text if hasattr(response, 'text') else ''
+    for m in re.finditer(r'https?://[^\s\'"<>]+(?:\.apk|\.apkm|\.xapk|download\.php)[^\s\'"<>]*', text):
+        return m.group(0)
+
+    return None
+
+
+def _abs_url(href: str) -> str:
+    if href.startswith('http://') or href.startswith('https://'):
+        return href
+    if href.startswith('//'):
+        return 'https:' + href
+    return base_url + href
 
 def get_architecture_criteria(arch: str) -> dict:
     """Map architecture names to APKMirror criteria"""
