@@ -696,12 +696,25 @@ def get_download_link(version: str, app_name: str, config: dict, arch: str = Non
                     )
                     break
 
+    # Page-wide fallback: single-variant release pages have no variants
+    # table, just a direct download button/link. Scan the whole page for
+    # any -android-apk-download target and use the first.
+    if not download_page_url:
+        for a in found_soup.find_all('a', href=True):
+            href = a['href']
+            if '-android-apk-download' in href and not href.endswith('#disqus_thread'):
+                download_page_url = _abs_url(href)
+                logging.warning(
+                    f"No variant row for {app_name} {version}; using page-wide "
+                    f"download link: {download_page_url}"
+                )
+                break
+
     if not download_page_url:
         logging.error(f"No variant found for {app_name} {version} with criteria {criteria}")
-        # Debug: log what rows we found
-        logging.debug(f"Found {len(rows)} rows total")
+        logging.info(f"Variant search saw {len(rows)} candidate rows on the release page")
         for idx, row in enumerate(rows[:5]):  # First 5 rows
-            logging.debug(f"Row {idx}: {row.get_text()[:100]}...")
+            logging.info(f"Row {idx}: {row.get_text()[:120]!r}")
         return None
     
     # --- STANDARD DOWNLOAD FLOW ---
