@@ -8,7 +8,10 @@ For each *.apk in APKS_DIR:
   - Parse app / arch / version from the filename (same rightmost "-v"
     logic as scripts/record_build.py).
   - Skip it if the previous release manifest already has the same
-    app|source|arch key at the same version (no daily spam), unless
+    app|source|arch key at the same version (no daily spam), or at a
+    NEWER version (a downgrade — the download source served a stale
+    older APK; posting it would flip the channel backwards and make
+    the next run re-post the newer version as a duplicate), unless
     FORCE_POST=1.
   - Extract the app icon from the APK with aapt2 and convert it to a
     small JPEG thumbnail with Pillow when available.
@@ -39,6 +42,11 @@ Env:
                        (saved by the release job before updating the
                        release). When set, the GitHub API is not used.
   FORCE_POST           "1" = post every APK even if unchanged.
+  CHANGED_KEYS_FILE    Optional JSON list of app|source|arch keys to
+                       post (written by scripts/publish_release.py).
+                       When set, only those records post; a same-version
+                       patch-only update posts, a downgrade still does
+                       not (unless FORCE_POST=1).
   DRY_RUN              "1" = print the captions that would be posted
                        and exit 0 without any network call.
 
@@ -69,6 +77,32 @@ CAPTION_LIMIT = 1024
 # The dotted shape is what excludes arch tokens like "arm64-v8a".
 VERSION_RE = re.compile(r"-v(\d+\.\d[\w.+\-() ]*)$")
 KNOWN_ARCHES = ("arm64-v8a", "armeabi-v7a", "x86_64", "x86", "universal")
+
+
+def _normalize_version(version: str) -> list[int]:
+    """Dotted-numeric version as a comparable list, mirroring
+    src/utils.py normalize_version (this script runs standalone)."""
+    parts = []
+    for part in version.split("."):
+        match = re.match(r"(\d+)", part)
+        parts.append(int(match.group(1)) if match else 0)
+    build_match = re.search(r"build\s+(\d+)", version, re.IGNORECASE)
+    if build_match:
+        parts.append(int(build_match.group(1)))
+    paren_match = re.search(r"\((\d+)\)$", version)
+    if paren_match:
+        parts.append(int(paren_match.group(1)))
+    return parts
+
+
+def _compare_versions(version: str, prev_version: str) -> int:
+    """-1 if version < prev, 0 if equal, 1 if newer (zero-padded)."""
+    a = _normalize_version(version)
+    b = _normalize_version(prev_version)
+    width = max(len(a), len(b))
+    a = a + [0] * (width - len(a))
+    b = b + [0] * (width - len(b))
+    return (a > b) - (a < b)
 FA_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
 
 DISPLAY_NAMES = {
@@ -224,6 +258,47 @@ def load_prev_manifest(path: Path | None, repo: str, tag: str, gh_token: str = "
         if key:
             out[key] = version
     return out
+
+
+def load_changed_keys(path: str):
+    """Set of app|source|arch keys from CHANGED_KEYS_FILE, or None.
+
+    None means the env var is unset (legacy behavior: post everything
+    in APKS_DIR that is newer than the previous manifest). A set --
+    including an empty one -- means post exactly those keys.
+    """
+    if not path:
+        return None
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except Exception as e:
+        print(f"  warning: could not read CHANGED_KEYS_FILE {path}: {e}")
+        return set()
+    if isinstance(data, list):
+        return {str(k) for k in data}
+    return set()
+
+
+def should_post(key: str, version: str, prev: dict, force: bool,
+                changed_keys) -> tuple[bool, str]:
+    """(post?, skip-reason) for one APK.
+
+    With changed_keys set (publish job decided what changed), only
+    those keys post; same-version patch-only updates are allowed,
+    downgrades are not. Without it, the legacy rule applies: post
+    only strictly newer than the previous manifest.
+    """
+    if changed_keys is not None and key not in changed_keys:
+        return False, "not in changed keys"
+    if not force and key in prev and prev[key] and version:
+        cmp = _compare_versions(version, prev[key])
+        if changed_keys is not None:
+            if cmp < 0:
+                return False, f"downgrade (previous v{prev[key]})"
+        elif cmp <= 0:
+            why = "older than the released version" if cmp < 0 else "already posted"
+            return False, f"{why} (previous v{prev[key]})"
+    return True, ""
 
 
 def find_aapt2():
@@ -418,6 +493,8 @@ def main() -> int:
     prev_path = os.environ.get("PREV_MANIFEST_PATH", "").strip()
     force = os.environ.get("FORCE_POST", "0").strip() == "1"
     dry_run = os.environ.get("DRY_RUN", "0").strip() == "1"
+    changed_keys = load_changed_keys(
+        os.environ.get("CHANGED_KEYS_FILE", "").strip())
 
     apks = sorted(apks_dir.rglob("*.apk")) if apks_dir.is_dir() else []
     if not apks:
@@ -466,8 +543,9 @@ def main() -> int:
         else:
             app, source, arch, version = parse_filename(apk.name)
             key = f"{app}|{source}|{arch}"
-        if not force and key in prev and prev[key] == version and version:
-            print(f"Skipping {apk.name}: version {version} already posted.")
+        post, why = should_post(key, version, prev, force, changed_keys)
+        if not post:
+            print(f"Skipping {apk.name}: version {version} {why}.")
             skipped += 1
             continue
 

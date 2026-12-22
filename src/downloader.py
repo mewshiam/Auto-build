@@ -22,8 +22,28 @@ class UnknownPatchCompatibilityError(ValueError):
     build with silently skipped patches, so the build must fail loudly instead
     of falling back to latest."""
 
+def _is_apkmirror(url: str) -> bool:
+    from urllib.parse import urlparse
+
+    return (urlparse(url).hostname or "").endswith("apkmirror.com")
+
+
 def download_resource(url: str, name: str = None) -> Path:
-    res = session.get(url, stream=True)
+    # APKMirror file downloads 403 when the request does not carry the
+    # browser UA the Cloudflare clearance cookie was issued to (plus a
+    # same-site Referer). Route those through apkmirror.download_headers
+    # and, on a 403, refresh the clearance once and retry. Every other
+    # host keeps the exact previous behavior.
+    if _is_apkmirror(url):
+        res = session.get(url, stream=True,
+                          headers=apkmirror.download_headers())
+        if res.status_code == 403 and apkmirror.refresh_clearance():
+            logging.info("APKMirror download 403; retrying with refreshed "
+                         "clearance cookies + browser UA")
+            res = session.get(url, stream=True,
+                              headers=apkmirror.download_headers())
+    else:
+        res = session.get(url, stream=True)
     res.raise_for_status()
     final_url = res.url
 

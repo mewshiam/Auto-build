@@ -73,13 +73,34 @@ def _previous_version(app_name: str, source: str, arch: str) -> str:
     return ""
 
 
+def _compare_versions(version: str, prev_version: str) -> int:
+    """Compare two versions: -1 if version < prev, 0 if equal, 1 if newer.
+
+    Uses utils.normalize_version (list[int], dotted numeric parts + build
+    number), padded with zeros so "14.45" and "14.45.0" compare equal.
+    """
+    a = utils.normalize_version(_version_without_build(version))
+    b = utils.normalize_version(_version_without_build(prev_version))
+    width = max(len(a), len(b))
+    a = a + [0] * (width - len(a))
+    b = b + [0] * (width - len(b))
+    return (a > b) - (a < b)
+
+
 def _should_skip(version: str, prev_version: str) -> bool:
-    """True when the resolved version is already the released one."""
+    """True when the resolved version is already released — or older.
+
+    Equality is the old unchanged case. An older version is a downgrade:
+    it happens when the download source serves a stale/older APK than the
+    release (Pinterest 14.44.0 served after 14.45.0 was released, runs 34–35,
+    Nov 2026: the downgrade posted as msg 65, flipped the manifest down,
+    then 14.45.0 posted again as msg 67). Skipping it keeps the manifest
+    on the highest released version and stops the flip-flop. A deliberate
+    downgrade is still possible with a forced build (FORCE_BUILD=1).
+    """
     if not version or not prev_version:
         return False
-    return utils.normalize_version(_version_without_build(version)) == utils.normalize_version(
-        _version_without_build(prev_version)
-    )
+    return _compare_versions(version, prev_version) <= 0
 
 def _unpatched_build_reason(output: str | None, downloaded_version: str) -> str | None:
     """Return why a zero-exit patch CLI run must not be signed, or None to accept.
@@ -247,16 +268,23 @@ def run_build(app_name: str, source: str, arch: str = "universal") -> str | None
         logging.error("All download sources failed. Skipping this app.")
         return None
 
-    # Skip the build when the store's latest version is already released.
+    # Skip the build when the store's latest version is already released,
+    # or older than the released version (downgrade — see _should_skip).
     # The download above is what resolves the version; patching, signing and
-    # uploading an identical APK would only burn quota and Actions minutes.
+    # uploading an identical/older APK would only burn quota and Actions
+    # minutes, and would flip the manifest down and re-post on the next run.
     prev_version = _previous_version(app_name, source, arch)
     if not _force_build() and _should_skip(version, prev_version):
+        reason = (
+            "older than the released version"
+            if _compare_versions(version, prev_version) < 0
+            else "already released"
+        )
         logging.info(
-            f"⏭️ Unchanged: {app_name}/{source}/{arch} v{version} already released "
+            f"⏭️ Downgrade/unchanged: {app_name}/{source}/{arch} v{version} is {reason} "
             f"(previous v{prev_version}); skipping build."
         )
-        print(f"⏭️ Unchanged: {app_name} v{version} already released; skipping build.")
+        print(f"⏭️ Skipping: {app_name} v{version} is {reason} (previous v{prev_version}).")
         input_apk.unlink(missing_ok=True)
         return SKIPPED
 

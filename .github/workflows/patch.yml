@@ -1,5 +1,18 @@
 name: Build and Publish Patched Apps
 
+# Quota-aware pipeline (2026-12-22 rewrite):
+# The build repo is private, so Actions minutes come out of the free
+# included quota. The old workflow ran a full matrix job per app every
+# day (~90-105 job-minutes/day) and exhausted the quota. Now:
+#   plan    - ONE cheap stdlib-only job decides what actually changed
+#             (patch source signatures, pinned/recommended versions,
+#             manifest + asset state). No-change day = ~1 minute total.
+#   build   - matrix over ONLY the planned entries; skipped entirely
+#             when nothing changed.
+#   publish - merges records into the cumulative manifest, uploads it,
+#             posts changed apps to Telegram. One job, local prev
+#             manifest, no CDN freshness retry loop.
+
 on:
   schedule:
     - cron: '0 6 * * *'  # Daily 06:00 UTC
@@ -10,79 +23,50 @@ on:
         required: false
         default: ''
       force:
-        description: 'Force Telegram post even if the version is unchanged'
+        description: 'Force rebuild + Telegram post even if unchanged'
         type: boolean
         required: false
         default: false
 
-jobs:
-  ensure-release:
-    name: Ensure Latest Release Exists
-    runs-on: ubuntu-latest
-    steps:
-      - name: Ensure release tag latest exists
-        env:
-          RELEASES_REPO: mewshiam/Auto-build-releases
-          RELEASES_PAT: ${{ secrets.RELEASES_PAT }}
-        run: |
-          # The matrix jobs upload APKs straight to the public release, so
-          # the release must exist before any of them run. Idempotent:
-          # a 422 from a parallel creation race means "already exists".
-          CODE=$(curl -s -o /dev/null -w "%{http_code}" "https://api.github.com/repos/${RELEASES_REPO}/releases/tags/latest")
-          if [ "$CODE" = "200" ]; then
-            echo "Release 'latest' already exists."
-            exit 0
-          fi
-          echo "Release 'latest' missing (HTTP $CODE); creating it..."
-          RESP=$(curl -s -w "\n%{http_code}" -X POST "https://api.github.com/repos/${RELEASES_REPO}/releases" \
-            -H "Authorization: Bearer $RELEASES_PAT" \
-            -H "Accept: application/vnd.github+json" \
-            -H "Content-Type: application/json" \
-            -d '{"tag_name":"latest","name":"Latest Patched Apps","body":"Patched Android apps built by Auto-build.","draft":false,"prerelease":false}')
-          HTTP=$(echo "$RESP" | tail -n1)
-          if [ "$HTTP" = "201" ] || [ "$HTTP" = "422" ]; then
-            echo "Release 'latest' ready (create HTTP $HTTP)."
-          else
-            echo "$RESP"
-            echo "Failed to create release 'latest' (HTTP $HTTP)."
-            exit 1
-          fi
+permissions:
+  contents: read
 
-  matrix:
-    name: Build Matrix
+concurrency:
+  group: patch-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan Builds
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
-      matrix: ${{ steps.build.outputs.matrix }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      has_updates: ${{ steps.plan.outputs.has_updates }}
+      plan: ${{ steps.plan.outputs.plan }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Build matrix from patch-config.json
-        id: build
-        run: |
-          APP='${{ inputs.app }}'
-          if [ -n "$APP" ]; then
-            MATRIX=$(jq -c -n --slurpfile pc patch-config.json --slurpfile ac arch-config.json --arg app "$APP" '
-              ($pc[0].patch_list | map(select(.app_name == $app))) as $pl |
-              ($ac[0]) as $acfg |
-              [ $pl[] as $p |
-                (( $acfg[] | select(.app_name == $p.app_name and .source == $p.source) | .arches ) // ["universal"])[] as $arch |
-                {app_name: $p.app_name, source: $p.source, arch: $arch} ]')
-          else
-            MATRIX=$(jq -c -n --slurpfile pc patch-config.json --slurpfile ac arch-config.json '
-              ($pc[0].patch_list) as $pl |
-              ($ac[0]) as $acfg |
-              [ $pl[] as $p |
-                (( $acfg[] | select(.app_name == $p.app_name and .source == $p.source) | .arches ) // ["universal"])[] as $arch |
-                {app_name: $p.app_name, source: $p.source, arch: $arch} ]')
-          fi
-          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
-          echo "Matrix entries: $(echo "$MATRIX" | jq 'length')"
+      # Stdlib only: no setup-python, no pip install. The planner also
+      # ensures the public "latest" release exists (old ensure-release
+      # job) and fails loudly if the manifest cannot be read.
+      - name: Plan builds from manifest + source signatures
+        id: plan
+        env:
+          RELEASES_REPO: mewshiam/Auto-build-releases
+          RELEASES_PAT: ${{ secrets.RELEASES_PAT }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_INPUT: ${{ inputs.app }}
+          FORCE: ${{ inputs.force }}
+        run: python3 scripts/plan_builds.py
 
   build-apps:
     name: Build ${{ matrix.app_name }} (${{ matrix.arch }})
-    needs: [matrix, ensure-release]
+    needs: plan
+    if: needs.plan.outputs.has_updates == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     services:
       flaresolverr:
         image: ghcr.io/flaresolverr/flaresolverr:latest
@@ -92,7 +76,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJson(needs.matrix.outputs.matrix) }}
+        include: ${{ fromJson(needs.plan.outputs.matrix) }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -101,6 +85,7 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: pip
 
       - name: Install Dependencies
         run: |
@@ -116,31 +101,13 @@ jobs:
       - name: Wait for FlareSolverr
         run: |
           echo "Waiting for FlareSolverr to be ready..."
-          for i in $(seq 1 30); do
+          for i in $(seq 1 60); do
             if curl -s http://localhost:8192/ > /dev/null 2>&1; then
               echo "FlareSolverr is ready."
               break
             fi
-            echo "Waiting... ($i/30)"
-            sleep 5
+            sleep 2
           done
-
-      - name: Fetch Previous Manifest
-        env:
-          RELEASES_REPO: mewshiam/Auto-build-releases
-        run: |
-          rm -f prev-manifest.json
-          REL_JSON=$(curl -s "https://api.github.com/repos/${RELEASES_REPO}/releases/tags/latest" || true)
-          MANIFEST_URL=$(echo "$REL_JSON" | jq -r '.assets[]? | select(.name=="manifest.json") | .browser_download_url' 2>/dev/null || true)
-          if [ -n "$MANIFEST_URL" ] && [ "$MANIFEST_URL" != "null" ]; then
-            curl -sL -o prev-manifest.json "$MANIFEST_URL" || rm -f prev-manifest.json
-            echo "Previous manifest downloaded."
-          else
-            echo "No previous release/manifest (first run); building everything."
-          fi
-          PREV_VERSION=$(python3 scripts/prev_version.py prev-manifest.json "${{ matrix.app_name }}" "${{ matrix.source }}" "${{ matrix.arch }}" 2>/dev/null || true)
-          echo "PREV_VERSION=$PREV_VERSION" >> "$GITHUB_ENV"
-          echo "Previous version for ${{ matrix.app_name }}|${{ matrix.source }}|${{ matrix.arch }}: ${PREV_VERSION:-<none>}"
 
       - name: Prepare signing keystore
         env:
@@ -157,7 +124,9 @@ jobs:
           APP_NAME: ${{ matrix.app_name }}
           SOURCE: ${{ matrix.source }}
           ARCH: ${{ matrix.arch }}
-          PREV_VERSION: ${{ env.PREV_VERSION }}
+          # Previous released version comes from the plan job; no
+          # per-build manifest fetch anymore.
+          PREV_VERSION: ${{ matrix.prev_version }}
           FORCE_BUILD: ${{ inputs.force }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FLARESOLVERR_URL: http://localhost:8192/v1
@@ -168,7 +137,7 @@ jobs:
           KEY_PASS: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
           echo "Building ${{ matrix.app_name }} with ${{ matrix.source }} for ${{ matrix.arch }}..."
-          sleep $((RANDOM % 15))
+          sleep $((RANDOM % 5))
           python -m src
 
       - name: Record Build Outputs
@@ -202,203 +171,48 @@ jobs:
           make_latest: true
           generate_release_notes: false
 
-  release:
-    name: Publish Release
-    needs: build-apps
-    if: always() && needs.build-apps.result != 'skipped' && needs.build-apps.result != 'cancelled'
+  publish:
+    name: Publish Release + Post to Telegram
+    needs: [plan, build-apps]
+    # Run even when some matrix builds failed (publish what succeeded),
+    # but not when there was nothing to build or the run was cancelled.
+    if: >-
+      always() && needs.plan.result == 'success' &&
+      needs.plan.outputs.has_updates == 'true' &&
+      needs.build-apps.result != 'cancelled'
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    timeout-minutes: 15
     env:
-      # Public repo that holds the release APKs + manifest (this repo stays private).
       RELEASES_REPO: mewshiam/Auto-build-releases
-    outputs:
-      published: ${{ steps.check-apks.outputs.published }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Download build records from release
-        env:
-          RELEASES_REPO: mewshiam/Auto-build-releases
-        run: |
-          # The matrix jobs already uploaded every built APK + its build
-          # record straight to the public release. This job only needs the
-          # records (tiny JSON files, one per app|source|arch) to rebuild
-          # the cumulative manifest. Record assets are named
-          # <app>__<source>__<arch>.json, so the "__" filter selects them
-          # and skips manifest.json / body.txt / prev-manifest.json.
-          mkdir -p build_records
-          REL_JSON=$(curl -s "https://api.github.com/repos/${RELEASES_REPO}/releases/tags/latest" || true)
-          echo "$REL_JSON" > /tmp/release.json
-          echo "$REL_JSON" | jq -r '.assets[]? | select(.name | test("__") and endswith(".json")) | .browser_download_url' > /tmp/record_urls.txt
-          while IFS= read -r url; do
-            [ -n "$url" ] || continue
-            curl -sL -o "build_records/$(basename "$url")" "$url" || echo "warning: failed to download $url"
-          done < /tmp/record_urls.txt
-          echo "Records downloaded: $(ls -1 build_records/*.json 2>/dev/null | wc -l)"
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
 
-      - name: Collect previous manifest and detect changes
-        id: check-apks
-        env:
-          FORCE_BUILD: ${{ inputs.force }}
-        run: |
-          # Fetch the PREVIOUS manifest from the PUBLIC releases repo BEFORE
-          # the release is updated, so the Telegram job can tell which
-          # versions are actually new. The releases repo is public, so an
-          # unauthenticated curl is enough.
-          rm -f prev-manifest.json
-          REL_JSON=$(cat /tmp/release.json 2>/dev/null || curl -s "https://api.github.com/repos/${RELEASES_REPO}/releases/tags/latest" || true)
-          MANIFEST_URL=$(echo "$REL_JSON" | jq -r '.assets[]? | select(.name=="manifest.json") | .browser_download_url' 2>/dev/null || true)
-          if [ -n "$MANIFEST_URL" ] && [ "$MANIFEST_URL" != "null" ]; then
-            curl -sL -o prev-manifest.json "$MANIFEST_URL" || rm -f prev-manifest.json
-            echo "Previous manifest: $([ -f prev-manifest.json ] && echo saved || echo unavailable)"
-          else
-            echo "No previous release/manifest (first run)."
-          fi
-          # Always leave a prev-manifest.json on disk (possibly empty) so
-          # the manifest step and the softprops upload below never fail on
-          # a missing file when the release has no manifest yet.
-          if [ ! -f prev-manifest.json ]; then
-            echo '{"entries": []}' > prev-manifest.json
-          fi
-          # published=true iff at least one record on the release is NEW or
-          # CHANGED vs the previous manifest (same key + resolved_version
-          # comparison as the matrix skip logic). The changed keys are saved
-          # for the release-notes step.
-          python3 - <<'EOF'
-          import glob, json, os
-          prev = {}
-          try:
-              data = json.load(open("prev-manifest.json", encoding="utf-8"))
-              entries = data.get("entries", [])
-              if isinstance(entries, dict):
-                  prev = {k: (v.get("resolved_version") or "") for k, v in entries.items()}
-              else:
-                  prev = {e.get("key", ""): (e.get("resolved_version") or "")
-                          for e in entries if isinstance(e, dict) and e.get("key")}
-          except Exception:
-              prev = {}
-          changed = []
-          all_keys = []
-          for f in sorted(glob.glob("build_records/*.json")):
-              try:
-                  rec = json.load(open(f, encoding="utf-8"))
-              except Exception:
-                  continue
-              key = rec.get("key", "")
-              if key:
-                  all_keys.append(key)
-                  if prev.get(key) != rec.get("resolved_version", ""):
-                      changed.append(key)
-          # A forced run publishes + posts even when nothing changed
-          # version-wise (used to re-post after a missed post).
-          force = os.environ.get("FORCE_BUILD", "") == "true"
-          if force:
-              changed = sorted(set(all_keys))
-          with open("changed.json", "w", encoding="utf-8") as fh:
-              json.dump(changed, fh)
-          n_records = len(glob.glob("build_records/*.json"))
-          print(f"Records on release: {n_records}; new/changed: {len(changed)}")
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
-              fh.write("published=true\n" if (changed or force) else "published=false\n")
-          EOF
+      - name: Install Dependencies
+        run: pip install requests jdatetime Pillow
 
-      - name: Build manifest.json and release notes
-        if: steps.check-apks.outputs.published == 'true'
-        run: |
-          python3 - <<'EOF'
-          import glob, json
-          # Cumulative manifest: every record currently on the release
-          # (build_records/ was downloaded from the release assets), keyed
-          # by app|source|arch. Entries are seeded from the PREVIOUS
-          # manifest first, then overlaid with the fresh records: the
-          # records only exist on the release for apps built since the
-          # artifact-free rewire, so without this seed the first run
-          # after the rewire would drop every unchanged app from the
-          # manifest (and the next run would rebuild + re-post them all).
-          # The seed also keeps the manifest intact if a record asset is
-          # ever lost. This also fixes the old hole where an app skipped
-          # one day vanished from a run-only manifest and rebuilt the
-          # next day.
-          by_key = {}
-          try:
-              prev_data = json.load(open("prev-manifest.json", encoding="utf-8"))
-              prev_entries = prev_data.get("entries", [])
-              if isinstance(prev_entries, dict):
-                  for k, v in prev_entries.items():
-                      by_key[k] = {
-                          "key": k,
-                          "app_name": v.get("app_name", ""),
-                          "source": v.get("source", ""),
-                          "arch": v.get("arch", "universal"),
-                          "apk": v.get("apk", ""),
-                          "resolved_version": v.get("resolved_version", ""),
-                      }
-              else:
-                  for e in prev_entries:
-                      if isinstance(e, dict) and e.get("key"):
-                          by_key[e["key"]] = {
-                              "key": e["key"],
-                              "app_name": e.get("app_name", ""),
-                              "source": e.get("source", ""),
-                              "arch": e.get("arch", "universal"),
-                              "apk": e.get("apk", ""),
-                              "resolved_version": e.get("resolved_version", ""),
-                          }
-          except Exception:
-              pass
-          for f in sorted(glob.glob("build_records/*.json")):
-              with open(f, encoding="utf-8") as fh:
-                  rec = json.load(fh)
-              key = rec.get("key", "")
-              if not key:
-                  continue
-              by_key[key] = {
-                  "key": key,
-                  "app_name": rec.get("app_name", ""),
-                  "source": rec.get("source", ""),
-                  "arch": rec.get("arch", "universal"),
-                  "apk": rec.get("apk", ""),
-                  "resolved_version": rec.get("resolved_version", ""),
-              }
-          entries = [by_key[k] for k in sorted(by_key)]
-          # Release notes list ONLY the new/changed apps this run.
-          try:
-              changed = set(json.load(open("changed.json", encoding="utf-8")))
-          except Exception:
-              changed = set()
-          # Embed this run's id and the changed-key list in the manifest
-          # itself. The Telegram job reads "changed" from this single
-          # asset (verifying run_id freshness with retries) instead of
-          # diffing manifest.json against prev-manifest.json: two assets
-          # uploaded seconds earlier propagate through the CDN at
-          # different rates, so a stale prev-manifest made already-posted
-          # apps look changed again and produced duplicate posts
-          # (SoundCloud x3, Discord x2 on 2026-11-21).
-          import os
-          manifest_obj = {
-              "entries": entries,
-              "run_id": os.environ.get("GITHUB_RUN_ID", ""),
-              "changed": sorted(changed),
-          }
-          with open("manifest.json", "w", encoding="utf-8") as fh:
-              json.dump(manifest_obj, fh, indent=2)
-          print(f"Wrote manifest.json with {len(entries)} entries (cumulative)")
-          lines = ["📦 بیلد جدید اپ‌های پچ‌شده", ""]
-          for e in entries:
-              if e["key"] not in changed:
-                  continue
-              ver = e["resolved_version"] or "?"
-              lines.append(f"• {e['app_name']} ({e['arch']}) — v{ver}")
-          with open("body.txt", "w", encoding="utf-8") as fh:
-              fh.write("\n".join(lines) + "\n")
-          print(f"Release notes list {len(changed)} new/changed app(s)")
-          EOF
-          ls -la manifest.json body.txt
+      # Computes changed keys from the plan + fresh build records,
+      # writes manifest.json / body.txt / changed.json /
+      # prev-manifest.json locally and downloads the changed APKs.
+      # The previous manifest is read before anything is uploaded and
+      # telegram_post.py consumes the local copy, so there is no CDN
+      # propagation race (the old 18x10s freshness retry loop is gone).
+      - name: Merge manifest and collect changed APKs
+        id: publish
+        env:
+          PLAN_JSON: ${{ needs.plan.outputs.plan }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORCE: ${{ inputs.force }}
+        run: python3 scripts/publish_release.py
 
       - name: Publish GitHub Release (tag latest, public repo)
-        if: steps.check-apks.outputs.published == 'true'
+        if: steps.publish.outputs.published == 'true'
         uses: softprops/action-gh-release@v2
         with:
           repository: mewshiam/Auto-build-releases
@@ -406,8 +220,7 @@ jobs:
           tag_name: latest
           name: Latest Patched Apps
           body_path: body.txt
-          # APKs are already on the release (matrix jobs uploaded them);
-          # only the manifest, the notes and the old manifest go up here.
+          # APKs are already on the release (matrix jobs uploaded them).
           files: |
             manifest.json
             body.txt
@@ -415,149 +228,8 @@ jobs:
           make_latest: true
           generate_release_notes: false
 
-  telegram:
-    name: Post to Telegram
-    needs: release
-    # Do NOT gate on the release job's `published` output: when build-apps
-    # fails, release only runs via always(), and its outputs do not reach
-    # downstream jobs — the telegram job was skipped even with 10 new apps
-    # (run 44250459860). The script itself is the gatekeeper: it posts only
-    # new/changed APKs and exits 0 when there is nothing to post.
-    if: always() && needs.release.result == 'success'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      - name: Fetch manifests and records from release
-        env:
-          RELEASES_REPO: mewshiam/Auto-build-releases
-        run: |
-          # The release job already updated the release: manifest.json is
-          # the NEW manifest, prev-manifest.json is the one from before
-          # this run. Both are release assets now (no artifacts anywhere).
-          mkdir -p prev-manifest release-apks build_records
-          # Fetch manifest.json with a freshness check: the release job
-          # uploaded it seconds ago and the CDN may still serve the
-          # previous run's copy. The manifest carries this run's id;
-          # retry (re-reading the release JSON each time, since asset
-          # URLs change on re-upload) until it matches. Posting from a
-          # stale manifest re-posts last run's apps (duplicates), so if
-          # freshness cannot be confirmed we skip posting this run.
-          MANIFEST_FRESH=""
-          for attempt in $(seq 1 18); do
-            REL_JSON=$(curl -s "https://api.github.com/repos/${RELEASES_REPO}/releases/tags/latest")
-            echo "$REL_JSON" > /tmp/release.json
-            MURL=$(echo "$REL_JSON" | jq -r '.assets[]? | select(.name=="manifest.json") | .browser_download_url')
-            if [ -n "$MURL" ] && [ "$MURL" != "null" ]; then
-              curl -sL -o manifest.json "$MURL" || true
-              MRUN=$(jq -r '.run_id // ""' manifest.json 2>/dev/null || echo "")
-              if [ "$MRUN" = "$GITHUB_RUN_ID" ]; then
-                echo "manifest.json is fresh for run $GITHUB_RUN_ID (attempt $attempt)"
-                MANIFEST_FRESH="1"
-                break
-              fi
-              echo "manifest.json run_id '$MRUN' != current '$GITHUB_RUN_ID' (attempt $attempt); waiting for CDN propagation"
-            else
-              echo "manifest.json asset not listed yet (attempt $attempt)"
-            fi
-            sleep 10
-          done
-          if [ -z "$MANIFEST_FRESH" ]; then
-            echo "WARNING: could not confirm a fresh manifest.json; skipping Telegram posts this run to avoid duplicates."
-            echo '{"entries": [], "changed": []}' > manifest.json
-          fi
-          # prev-manifest.json is still fetched for telegram_post.py's
-          # secondary same-version guard.
-          PURL=$(echo "$REL_JSON" | jq -r '.assets[]? | select(.name=="prev-manifest.json") | .browser_download_url')
-          if [ -n "$PURL" ] && [ "$PURL" != "null" ]; then
-            curl -sL -o prev-manifest/prev-manifest.json "$PURL" && echo "Downloaded prev-manifest.json"
-          else
-            echo "Asset prev-manifest.json not on release"
-          fi
-          # No previous manifest (first run ever): write an empty one so
-          # telegram_post.py posts everything instead of falling back to
-          # the NEW manifest (which would skip everything as "unchanged").
-          if [ ! -s prev-manifest/prev-manifest.json ]; then
-            echo '{"entries": []}' > prev-manifest/prev-manifest.json
-            echo "No previous manifest; using an empty one."
-          fi
-          # Records are tiny: download them all, then download only the
-          # APKs that are new/changed (or all of them on a forced run).
-          echo "$REL_JSON" | jq -r '.assets[]? | select(.name | test("__") and endswith(".json")) | .browser_download_url' > /tmp/record_urls.txt
-          while IFS= read -r url; do
-            [ -n "$url" ] || continue
-            curl -sL -o "build_records/$(basename "$url")" "$url" || echo "warning: failed to download $url"
-          done < /tmp/record_urls.txt
-          echo "Records downloaded: $(ls -1 build_records/*.json 2>/dev/null | wc -l)"
-
-      - name: Download new/changed APKs from release
-        env:
-          FORCE_POST: ${{ inputs.force && '1' || '0' }}
-        run: |
-          python3 - <<'EOF'
-          import glob, json
-          def load_manifest(path):
-              try:
-                  data = json.load(open(path, encoding="utf-8"))
-              except Exception:
-                  return {}
-              entries = data.get("entries", [])
-              if isinstance(entries, dict):
-                  return {k: (v.get("resolved_version") or "") for k, v in entries.items()}
-              return {e.get("key", ""): (e.get("resolved_version") or "")
-                      for e in entries if isinstance(e, dict) and e.get("key")}
-          # The release job embeds this run's changed keys in
-          # manifest.json (verified fresh by run_id in the fetch step).
-          # Diffing manifest vs prev-manifest here raced CDN
-          # propagation and re-posted already-posted apps.
-          try:
-              manifest_obj = json.load(open("manifest.json", encoding="utf-8"))
-              changed = set(manifest_obj.get("changed", []))
-          except Exception:
-              changed = set()
-          print("Changed keys:", sorted(changed))
-          apks = []
-          for f in sorted(glob.glob("build_records/*.json")):
-              rec = json.load(open(f, encoding="utf-8"))
-              if rec.get("key") in changed and rec.get("apk"):
-                  apks.append(rec["apk"])
-          with open("/tmp/changed_apks.txt", "w", encoding="utf-8") as fh:
-              # Trailing newline is required: `while read` skips the last
-              # line of a file that does not end with one — the first
-              # rewired run lost the youtube post to exactly this.
-              fh.write("\n".join(apks) + "\n" if apks else "")
-          print("APKs to download:", apks)
-          EOF
-          if [ "$FORCE_POST" = "1" ]; then
-            echo "Forced run: downloading ALL APKs from the release."
-            jq -r '.assets[]? | select(.name | endswith(".apk")) | .browser_download_url' /tmp/release.json > /tmp/all_apk_urls.txt
-            while IFS= read -r url; do
-              [ -n "$url" ] || continue
-              curl -sL -o "release-apks/$(basename "$url")" "$url" || echo "warning: failed to download $url"
-            done < /tmp/all_apk_urls.txt
-          else
-            while IFS= read -r apk; do
-              [ -n "$apk" ] || continue
-              URL=$(jq -r --arg a "$apk" '.assets[]? | select(.name==$a) | .browser_download_url' /tmp/release.json)
-              if [ -n "$URL" ] && [ "$URL" != "null" ]; then
-                curl -sL -o "release-apks/$apk" "$URL" && echo "Downloaded $apk"
-              else
-                echo "warning: APK $apk not found on the release"
-              fi
-            done < /tmp/changed_apks.txt
-          fi
-          echo "APKs in release-apks/: $(ls -1 release-apks/*.apk 2>/dev/null | wc -l)"
-
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Install Dependencies
-        run: pip install requests jdatetime Pillow
-
       - name: Post new builds to Telegram
+        if: steps.publish.outputs.published == 'true'
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -566,10 +238,12 @@ jobs:
           RELEASE_TAG: latest
           APKS_DIR: release-apks
           RECORDS_DIR: build_records
-          PREV_MANIFEST_PATH: prev-manifest/prev-manifest.json
+          PREV_MANIFEST_PATH: prev-manifest.json
+          # Post exactly the keys publish_release.py computed as changed
+          # (same-version patch-only updates included, downgrades not).
+          CHANGED_KEYS_FILE: changed.json
           # NOTE: telegram_post.py compares FORCE_POST against "1"; the
-          # boolean workflow input renders as "true"/"false", so it is
-          # converted here (previously force never triggered for Telegram).
+          # boolean workflow input renders as "true"/"false".
           FORCE_POST: ${{ inputs.force && '1' || '0' }}
         run: |
           python scripts/telegram_post.py

@@ -8,6 +8,52 @@ from src import session
 base_url = "https://www.apkmirror.com"
 _blocked_by_cloudflare = False
 _use_trawl = False
+_browser_user_agent = ""
+
+
+def _sync_browser_session(cookies: dict, user_agent: str = "") -> None:
+    """Adopt a browser service's cookies AND its User-Agent.
+
+    Cloudflare clearance cookies are bound to the browser's UA: syncing
+    the cookies alone (the old behavior) let pages load through
+    FlareSolverr but the direct APK file download then 403'd, because
+    the curl_cffi session presented a different UA than the one the
+    clearance was issued to (runs 38-44: six apps stuck exactly there).
+    """
+    global _browser_user_agent
+    for name, value in (cookies or {}).items():
+        session.cookies.set(name, value, domain=".apkmirror.com")
+    if user_agent:
+        _browser_user_agent = user_agent
+        session.headers["User-Agent"] = user_agent
+
+
+def download_headers() -> dict:
+    """Headers for the direct APK file download: browser UA (when a
+    clearance was solved) plus a same-site Referer, which APKMirror's
+    download endpoint expects."""
+    headers = {"Referer": base_url + "/"}
+    if _browser_user_agent:
+        headers["User-Agent"] = _browser_user_agent
+    return headers
+
+
+def refresh_clearance() -> bool:
+    """Re-solve the APKMirror front page to refresh clearance cookies
+    + UA after a file-download 403. Returns True when a fresh browser
+    session was synced."""
+    try:
+        from src import flaresolverr
+
+        result = flaresolverr.solve(base_url + "/", timeout=60, wait_seconds=5)
+    except Exception as exc:
+        logging.debug("APKMirror clearance refresh failed: %s", exc)
+        return False
+    if result and result.get("cookies"):
+        _sync_browser_session(result["cookies"], result.get("user_agent", ""))
+        logging.info("APKMirror clearance refreshed through FlareSolverr")
+        return True
+    return False
 
 
 class ApkMirrorBlocked(RuntimeError):
@@ -51,8 +97,8 @@ def _cf_get(url, **kwargs):
 
         rendered = trawl.fetch(url)
         if rendered:
-            for name, value in rendered.cookies.items():
-                session.cookies.set(name, value, domain=".apkmirror.com")
+            _sync_browser_session(rendered.cookies,
+                                  getattr(rendered, "user_agent", "") or "")
             logging.info("APKMirror page obtained through the CI browser service")
             return rendered
         return None
@@ -70,8 +116,8 @@ def _cf_get(url, **kwargs):
 
         result = flaresolverr.solve(url, timeout=60, wait_seconds=5)
         if result and result.get("html"):
-            for name, value in result.get("cookies", {}).items():
-                session.cookies.set(name, value, domain=".apkmirror.com")
+            _sync_browser_session(result.get("cookies", {}),
+                                  result.get("user_agent", ""))
             logging.info("APKMirror page obtained through FlareSolverr")
             return flaresolverr.FlareSolverrResponse(
                 url=result.get("url", url),
