@@ -8,9 +8,7 @@ from os import getenv
 import subprocess
 import shutil
 from src import (
-    r2,
     utils,
-    release,
     downloader
 )
 

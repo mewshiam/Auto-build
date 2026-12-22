@@ -1,3 +1,0 @@
-+ Disable Bugsnag Telemetry
-+ Disable General Telemetry
-+ Remove Promoted Pins

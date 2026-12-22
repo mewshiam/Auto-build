@@ -247,3 +247,14 @@ jobs:
           FORCE_POST: ${{ inputs.force && '1' || '0' }}
         run: |
           python scripts/telegram_post.py
+
+      # Delete superseded APKs / stale build records so the release
+      # does not grow forever. Runs after the new manifest is uploaded
+      # (the manifest is the authority for what stays) and only on a
+      # full plan; failures inside are warnings, not job failures.
+      - name: Prune stale release assets
+        if: always() && steps.publish.outputs.published == 'true'
+        env:
+          PLAN_JSON: ${{ needs.plan.outputs.plan }}
+          RELEASES_PAT: ${{ secrets.RELEASES_PAT }}
+        run: python3 scripts/publish_release.py --prune

@@ -572,6 +572,11 @@ def plan(gh: GitHub, releases_repo: str, releases_pat: str,
         "has_updates": bool(matrix),
         "plan": {
             "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            # Full = plan covered the whole patch-config matrix (no
+            # single-app input). Publish may only prune stale manifest
+            # entries / release assets on a full plan; a single-app run
+            # must never drop the other apps.
+            "full": not app_input,
             "entries": decisions,
         },
     }

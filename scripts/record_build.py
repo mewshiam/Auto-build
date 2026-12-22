@@ -59,9 +59,7 @@ def extract_version_from_filename(apk_name: str) -> str:
     suffixes like ``(1575420)``, ``build 002`` or ``-release`` are still captured
     by the trailing character class after the required ``\\d+.\\d`` prefix.
 
-    This mirrors the identity-prefix logic in cleanup_old_apks.py (which uses the
-    same rightmost ``-v`` marker to split identity from version) so the two
-    scripts always agree on where the version begins.
+    Identity is split from version at the rightmost ``-v`` marker.
 
     Returns '' if no version marker is found.
     """

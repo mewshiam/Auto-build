@@ -99,6 +99,12 @@ def build_manifest(plan: dict, records: dict, prev_by_key: dict,
     decisions = plan.get("entries") or {}
     by_key = {}
     for key, entry in prev_by_key.items():
+        # On a full plan, seed only keys still in the current matrix:
+        # entries for removed apps/sources (Hoo-era leftovers) must not
+        # persist in the cumulative manifest forever. A single-app plan
+        # (full=False) seeds everything, or it would drop the other apps.
+        if plan.get("full") and key not in decisions:
+            continue
         by_key[key] = {
             "key": key,
             "app_name": entry.get("app_name", ""),
@@ -144,6 +150,90 @@ def build_manifest(plan: dict, records: dict, prev_by_key: dict,
         "run_id": run_id,
         "changed": sorted(changed),
     }
+
+
+KEEP_ASSETS = {"manifest.json", "body.txt", "prev-manifest.json"}
+
+
+def stale_assets(assets: list[dict], manifest: dict) -> list[dict]:
+    """Release assets the new manifest no longer references.
+
+    - .apk files not in the manifest's apk set (superseded versions,
+      removed apps) — these are the space hogs.
+    - build-record .json assets (<app>__<source>__<arch>.json) whose
+      key is not a manifest entry.
+    Everything else is kept: manifest.json / body.txt /
+    prev-manifest.json always, and any asset we cannot classify.
+    Pure function; unit-tested with a mock asset list.
+    """
+    entries = manifest.get("entries") or []
+    if isinstance(entries, dict):
+        entries = [{"key": k, **(v or {})} for k, v in entries.items()]
+    live_apks = {e.get("apk") for e in entries if e.get("apk")}
+    live_keys = {e.get("key") for e in entries if e.get("key")}
+    stale = []
+    for asset in assets:
+        name = asset.get("name") or ""
+        if not name or name in KEEP_ASSETS:
+            continue
+        if name.endswith(".apk"):
+            if name not in live_apks:
+                stale.append(asset)
+        elif name.endswith(".json") and "__" in name:
+            parts = name[:-len(".json")].split("__")
+            if len(parts) == 3 and "|".join(parts) not in live_keys:
+                stale.append(asset)
+    return stale
+
+
+def prune_release_assets(gh: GitHub, repo: str, pat: str) -> int:
+    """Delete stale assets from the 'latest' release. Returns count.
+
+    Runs as a separate workflow step AFTER the new manifest is
+    uploaded, so the manifest on the release is the authority. Only
+    on a full plan (PLAN_JSON full=true): a single-app run's manifest
+    still lists every app, but pruning then is unnecessary risk.
+    Delete failures are warnings, never job failures.
+    """
+    plan = json.loads(os.environ.get("PLAN_JSON") or "{}")
+    if not plan.get("full"):
+        print("Prune skipped: not a full plan.")
+        return 0
+    if not pat:
+        print("warning: no RELEASES_PAT; skipping asset prune.")
+        return 0
+    release = gh.ensure_release(repo, "")
+    if release is None:
+        print("warning: release 'latest' not found; skipping prune.")
+        return 0
+    assets = [a for a in release.get("assets") or []
+              if isinstance(a, dict) and a.get("name")]
+    manifest_asset = next(
+        (a for a in assets if a["name"] == "manifest.json"), None)
+    if manifest_asset is None:
+        print("warning: no manifest.json on release; skipping prune.")
+        return 0
+    manifest = gh.download_json(manifest_asset["browser_download_url"])
+    if not isinstance(manifest, dict) or "entries" not in manifest:
+        print("warning: manifest malformed; skipping prune.")
+        return 0
+    deleted = 0
+    for asset in stale_assets(assets, manifest):
+        try:
+            status, _ = gh._request(
+                "DELETE",
+                f"https://api.github.com/repos/{repo}"
+                f"/releases/assets/{asset['id']}",
+                token=pat)
+            if status in (204, 404):
+                print(f"Pruned stale asset {asset['name']}")
+                deleted += 1
+            else:
+                print(f"warning: delete {asset['name']} -> HTTP {status}")
+        except Exception as e:
+            print(f"warning: delete {asset['name']} failed: {e}")
+    print(f"Asset prune done: {deleted} deleted.")
+    return deleted
 
 
 def _download(url: str, dest: Path) -> None:
@@ -253,4 +343,12 @@ def _write_outputs(published: bool, changed_count: int) -> None:
 
 
 if __name__ == "__main__":
+    if "--prune" in sys.argv[1:]:
+        _gh = GitHub(os.environ.get("GITHUB_TOKEN", "").strip())
+        prune_release_assets(
+            _gh,
+            os.environ.get("RELEASES_REPO",
+                           "mewshiam/Auto-build-releases").strip(),
+            os.environ.get("RELEASES_PAT", "").strip())
+        sys.exit(0)
     sys.exit(main())

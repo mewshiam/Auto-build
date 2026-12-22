@@ -246,7 +246,7 @@ def load_prev_manifest(path: Path | None, repo: str, tag: str, gh_token: str = "
     entries = data.get("entries", [])
     out = {}
     if isinstance(entries, dict):
-        # Upstream merge_manifest.py shape: {"entries": {key: {...}}};
+        # Legacy dict shape: {"entries": {key: {...}}};
         # the key is the dict key, not a field inside the entry.
         for key, entry in entries.items():
             version = entry.get("resolved_version") or entry.get("built_version") or ""
