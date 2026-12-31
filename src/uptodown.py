@@ -231,7 +231,7 @@ def _find_version_page_uncached(version: str, app_name: str, config: dict):
     if not data_code:
         logging.warning("Uptodown page has no application code for %s", app_name)
         return None, None, None, None
-    for page in range(1, 11):
+    for page in range(1, 26):
         response = _get(f"{base_url}/apps/{data_code}/versions/{page}")
         if not response or response.status_code != 200:
             break
