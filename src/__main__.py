@@ -85,7 +85,15 @@ def _compare_versions(version: str, prev_version: str) -> int:
     return (a > b) - (a < b)
 
 
-def _should_skip(version: str, prev_version: str) -> bool:
+def _allow_same_version() -> bool:
+    """Planner planned this build (source changed / unverified entry),
+    so rebuilding the same app version is intentional; publish decides
+    whether it posts. Downgrades are still skipped."""
+    return getenv("ALLOW_SAME_VERSION", "").strip().lower() in ("1", "true", "yes")
+
+
+def _should_skip(version: str, prev_version: str,
+                 allow_same_version: bool = False) -> bool:
     """True when the resolved version is already released — or older.
 
     Equality is the old unchanged case. An older version is a downgrade:
@@ -98,7 +106,8 @@ def _should_skip(version: str, prev_version: str) -> bool:
     """
     if not version or not prev_version:
         return False
-    return _compare_versions(version, prev_version) <= 0
+    cmp = _compare_versions(version, prev_version)
+    return cmp < 0 or (cmp == 0 and not allow_same_version)
 
 def _unpatched_build_reason(output: str | None, downloaded_version: str) -> str | None:
     """Return why a zero-exit patch CLI run must not be signed, or None to accept.
@@ -272,7 +281,7 @@ def run_build(app_name: str, source: str, arch: str = "universal") -> str | None
     # uploading an identical/older APK would only burn quota and Actions
     # minutes, and would flip the manifest down and re-post on the next run.
     prev_version = _previous_version(app_name, source, arch)
-    if not _force_build() and _should_skip(version, prev_version):
+    if not _force_build() and _should_skip(version, prev_version, _allow_same_version()):
         reason = (
             "older than the released version"
             if _compare_versions(version, prev_version) < 0

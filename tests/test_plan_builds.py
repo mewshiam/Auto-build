@@ -59,19 +59,17 @@ class PlannerDecisions(unittest.TestCase):
             "lurk-sig", "2026-11-01T00:00:00Z", "", "", False)
         self.assertFalse(build2)
 
-    def test_migration_published_after_apk_rebuilds(self):
-        # Pre-signature manifest; source released during the outage,
-        # after the APK asset was uploaded.
-        build, reasons = decide(
-            manifest_entry=manifest_entry(source_sig=""),
-            published_at="2026-12-15T00:00:00Z")
-        self.assertTrue(build)
-        self.assertTrue(any("pre-signature" in r for r in reasons))
-
-    def test_migration_published_before_apk_skips(self):
-        build, _ = decide(manifest_entry=manifest_entry(source_sig=""),
-                          published_at="2026-11-30T00:00:00Z")
-        self.assertFalse(build)
+    def test_no_source_sig_rebuilds_regardless_of_asset_date(self):
+        # Run 69 regression: assets migrated/re-uploaded 2026-12-31
+        # refreshed updated_at, and the old date-based migration rule
+        # marked five failed apps current. No sig = unverified =
+        # rebuild, even if the asset looks newer than the source.
+        for published in ("2026-12-15T00:00:00Z", "2026-11-30T00:00:00Z"):
+            build, reasons = decide(
+                manifest_entry=manifest_entry(source_sig=""),
+                published_at=published)
+            self.assertTrue(build)
+            self.assertTrue(any("no source_sig" in r for r in reasons))
 
     def test_missing_asset_rebuilds(self):
         build, reasons = decide(assets={})
@@ -144,7 +142,8 @@ PLAN = {
     "timestamp": "2026-12-22T06:00:00Z",
     "entries": {
         KEY: {"build": True, "reasons": ["patch source changed"],
-              "source_sig": "new-sig", "prev_version": "14.45.0"},
+              "source_sig": "new-sig", "prev_version": "14.45.0",
+              "post_same_version": True},
         "twitch|lurk|universal": {"build": False, "reasons": [],
                                   "source_sig": "lurk-sig",
                                   "prev_version": "31.8.0"},
@@ -181,9 +180,50 @@ class PublishLogic(unittest.TestCase):
             pr.compute_changed(rebuilt, recs, PREV, force=True), [KEY])
 
     def test_patch_only_same_version_changed(self):
+        # Known source_sig changed (PLAN post_same_version) -> posts.
         recs = record("14.45.0")
         rebuilt = pr.rebuilt_keys(PLAN, recs)
-        self.assertEqual(pr.compute_changed(rebuilt, recs, PREV), [KEY])
+        self.assertEqual(
+            pr.compute_changed(rebuilt, recs, PREV, plan=PLAN), [KEY])
+
+    def test_verify_only_same_version_not_changed(self):
+        # Rebuild only to verify an unsigned/failed entry: same
+        # version must NOT re-post (dedup), newer version must.
+        plan = {"timestamp": PLAN["timestamp"], "entries": {
+            KEY: {"build": True, "source_sig": "s",
+                  "post_same_version": False}}}
+        recs = record("14.45.0")
+        rebuilt = pr.rebuilt_keys(plan, recs)
+        self.assertEqual(
+            pr.compute_changed(rebuilt, recs, PREV, plan=plan), [])
+        recs = record("14.46.0")
+        rebuilt = pr.rebuilt_keys(plan, recs)
+        self.assertEqual(
+            pr.compute_changed(rebuilt, recs, PREV, plan=plan), [KEY])
+
+    def test_source_switch_prev_baseline_and_old_entry_kept(self):
+        # wps-office ginDoki19 -> HaiGH-Space: new key, old entry is
+        # the baseline; if the new build fails, old entry survives.
+        new_key = "wps-office|HaiGH-Space|universal"
+        plan = {"timestamp": PLAN["timestamp"], "full": True, "entries": {
+            new_key: {"build": True, "source_sig": "h",
+                      "post_same_version": False}}}
+        prev = {"wps-office|ginDoki19|universal": {
+            "key": "wps-office|ginDoki19|universal",
+            "app_name": "wps-office", "source": "ginDoki19",
+            "arch": "universal", "apk": "wps.apk",
+            "resolved_version": "26.11.1"}}
+        manifest = pr.build_manifest(plan, {}, prev, [], [], "1")
+        self.assertEqual([e["key"] for e in manifest["entries"]],
+                         ["wps-office|ginDoki19|universal"])
+        recs = {new_key: {"record": {
+            "key": new_key, "app_name": "wps-office",
+            "source": "HaiGH-Space", "arch": "universal",
+            "apk": "wps2.apk", "resolved_version": "26.11.1"},
+            "asset_updated_at": "2026-12-31T00:00:00Z"}}
+        # Same version after source switch: no post.
+        self.assertEqual(pr.compute_changed(
+            [new_key], recs, prev, plan=plan), [])
 
     def test_newer_version_changed(self):
         recs = record("14.46.0")

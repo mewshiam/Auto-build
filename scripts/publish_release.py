@@ -41,7 +41,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from plan_builds import GitHub, compare_versions, manifest_entries_by_key  # noqa: E402
+from plan_builds import GitHub, compare_versions, manifest_entries_by_key, normalize_version  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -62,21 +62,47 @@ def rebuilt_keys(plan: dict, records: dict) -> list[str]:
     return sorted(out)
 
 
-def compute_changed(rebuilt: list[str], records: dict, prev_by_key: dict,
-                    force: bool = False) -> list[str]:
-    """Rebuilt entries that should post: version not older than prev.
+def _prev_entry(key: str, record: dict, prev_by_key: dict) -> dict:
+    """Previous manifest entry for a rebuilt key.
 
-    Same version counts (patch-only update). Downgrades never count
-    unless forced.
+    Falls back to the same app/arch under a different source (source
+    switch changes the key; the old release is still the baseline).
     """
+    if key in prev_by_key:
+        return prev_by_key[key]
+    app = record.get("app_name") or key.split("|")[0]
+    arch = record.get("arch") or "universal"
+    cands = [e for e in prev_by_key.values()
+             if e.get("app_name") == app
+             and (e.get("arch") or "universal") == arch]
+    if not cands:
+        return {}
+    return max(cands, key=lambda e: normalize_version(
+        e.get("resolved_version") or "0"))
+
+
+def compute_changed(rebuilt: list[str], records: dict, prev_by_key: dict,
+                    force: bool = False, plan: dict | None = None) -> list[str]:
+    """Rebuilt entries that should post.
+
+    Newer version: post. Same version: post ONLY for a known
+    patch-only update (plan decision post_same_version, i.e. a
+    recorded source_sig changed) or when forced -- a rebuild that
+    merely verified an unsigned/previously-failed entry must not
+    re-post the same version (dedup rule, run 69 fix). Downgrades
+    never post unless forced.
+    """
+    decisions = (plan or {}).get("entries") or {}
     changed = []
     for key in rebuilt:
-        version = (records[key]["record"].get("resolved_version") or "").strip()
-        prev_version = ((prev_by_key.get(key) or {})
+        rec = records[key]["record"]
+        version = (rec.get("resolved_version") or "").strip()
+        prev_version = (_prev_entry(key, rec, prev_by_key)
                         .get("resolved_version") or "").strip()
-        if not prev_version or compare_versions(version or "0", prev_version) >= 0:
+        cmp = compare_versions(version or "0", prev_version) if prev_version else 1
+        if cmp > 0 or force:
             changed.append(key)
-        elif force:
+        elif cmp == 0 and (decisions.get(key) or {}).get("post_same_version"):
             changed.append(key)
     return sorted(changed)
 
@@ -98,13 +124,21 @@ def build_manifest(plan: dict, records: dict, prev_by_key: dict,
     """
     decisions = plan.get("entries") or {}
     by_key = {}
+    rebuilt_set = set(rebuilt)
     for key, entry in prev_by_key.items():
         # On a full plan, seed only keys still in the current matrix:
         # entries for removed apps/sources (Hoo-era leftovers) must not
         # persist in the cumulative manifest forever. A single-app plan
         # (full=False) seeds everything, or it would drop the other apps.
+        # Exception: after a source switch the old key is not in the
+        # plan, but if the new key's build failed/not rebuilt, keep the
+        # old entry (and its APK) instead of dropping + pruning it.
         if plan.get("full") and key not in decisions:
-            continue
+            same_app = [k for k in decisions
+                        if k.split("|")[0] == entry.get("app_name")
+                        and k.split("|")[-1] == (entry.get("arch") or "universal")]
+            if not same_app or any(k in rebuilt_set for k in same_app):
+                continue
         by_key[key] = {
             "key": key,
             "app_name": entry.get("app_name", ""),
@@ -119,7 +153,7 @@ def build_manifest(plan: dict, records: dict, prev_by_key: dict,
     for key in rebuilt:
         rec = records[key]["record"]
         version = (rec.get("resolved_version") or "").strip()
-        prev_version = ((prev_by_key.get(key) or {})
+        prev_version = (_prev_entry(key, rec, prev_by_key)
                         .get("resolved_version") or "").strip()
         if prev_version and compare_versions(version or "0", prev_version) < 0:
             continue  # downgrade guard
@@ -297,7 +331,7 @@ def main() -> int:
     print(f"Records on release: {len(records)}")
 
     rebuilt = rebuilt_keys(plan, records)
-    changed = compute_changed(rebuilt, records, prev_by_key, force=force)
+    changed = compute_changed(rebuilt, records, prev_by_key, force=force, plan=plan)
     print(f"Rebuilt this run: {rebuilt}")
     print(f"Changed (will post): {changed}")
 
@@ -330,16 +364,22 @@ def main() -> int:
         print(f"Downloading {apk} for Telegram post...")
         _download(asset["browser_download_url"], apks_dir / apk)
 
-    _write_outputs(bool(changed), len(changed))
+    _write_outputs(bool(changed), len(changed), manifest_ready=True)
     return 0
 
 
-def _write_outputs(published: bool, changed_count: int) -> None:
+def _write_outputs(published: bool, changed_count: int,
+                   manifest_ready: bool = False) -> None:
     out_path = os.environ.get("GITHUB_OUTPUT", "").strip()
     if out_path:
         with open(out_path, "a", encoding="utf-8") as fh:
             fh.write(f"published={'true' if published else 'false'}\n")
             fh.write(f"changed_count={changed_count}\n")
+            # The manifest must be uploaded even when nothing posts:
+            # it carries the source_sigs stamped for successful
+            # rebuilds. Without it, verify-rebuilds would repeat daily
+            # and failed entries could not be distinguished.
+            fh.write(f"manifest_ready={'true' if manifest_ready else 'false'}\n")
 
 
 if __name__ == "__main__":

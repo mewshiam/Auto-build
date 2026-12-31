@@ -22,10 +22,15 @@ Rebuild signals (any one triggers a build for that entry only):
   - the patch source signature changed (new release of any repo in
     sources/<source>.json: tag, published_at, asset names/digests;
     default-branch SHA only as a fallback when a repo has no release)
-  - migration: the manifest entry predates source_sig tracking and
-    the source's latest release is newer than the released APK asset
-    (catches updates that landed while builds were blocked, without
-    rebuilding everything)
+  - the manifest entry has no source_sig (predates signature
+    tracking, or its last planned build/publish never completed):
+    currency cannot be proven, so rebuild to verify. Asset upload
+    dates must NOT be used for this: re-uploading/migrating release
+    assets refreshes updated_at and would falsely mark stale APKs
+    current (run 69, 2026-12-31: only wps-office planned after the
+    releases migration, five failed apps silently skipped). The
+    signature is only stamped by publish after a successful rebuild,
+    so a failed build is automatically replanned next run.
   - the patches-list recommended version is newer than the released
     version (new app version support without a source release bump
     is impossible, but this also catches pin/recommended drift)
@@ -434,6 +439,17 @@ def recommended_version(gh: GitHub, app_name: str, source: str,
                 if ver:
                     return ver
                 break
+        # Many Morphe sources keep patches-list.json in the repo root
+        # and publish only the .mpp as a release asset.
+        try:
+            pj = gh.download_json(
+                f"https://raw.githubusercontent.com/"
+                f"{entry['user']}/{entry['repo']}/HEAD/patches-list.json")
+            ver = pick_recommended_target(pj, package)
+            if ver:
+                return ver
+        except Exception:
+            continue
     return ""
 
 
@@ -467,14 +483,14 @@ def decide_entry(entry: dict, manifest_entry: dict | None, assets: dict,
         if old_sig != sig:
             reasons.append("patch source changed")
     else:
-        # Migration: entry predates source_sig tracking. The released APK
-        # already contains the source release iff it was uploaded after
-        # that release was published.
-        asset_updated = (assets.get(apk) or {}).get("updated_at") or ""
-        if published_at and asset_updated and published_at > asset_updated:
-            reasons.append(
-                f"source release {published_at} newer than APK asset "
-                f"{asset_updated} (pre-signature manifest)")
+        # No recorded signature: the entry predates sig tracking or
+        # its last planned build/publish never completed (failed
+        # download/patch/upload). Never infer currency from asset
+        # dates -- asset migration/re-upload refreshes updated_at
+        # (run 69). Rebuild; publish stamps the sig only on success,
+        # so failures keep being replanned until they succeed.
+        reasons.append("no source_sig in manifest (unverified; "
+                       "rebuild to verify)")
     if recommended and is_newer(recommended, resolved):
         reasons.append(f"recommended version {recommended} > released {resolved or '?'}")
     return bool(reasons), reasons
@@ -553,20 +569,41 @@ def plan(gh: GitHub, releases_repo: str, releases_pat: str,
         sig, published_at = sigs[source]
         recommended = "" if pinned else recommended_version(gh, app, source, root)
         forced = force or bool(app_input)
+        prev_entry = by_key.get(key)
+        if prev_entry is None:
+            # Source switch (e.g. wps-office ginDoki19 -> HaiGH-Space):
+            # the key changes, but the previously released version of
+            # the same app/arch is still the downgrade/dedup baseline.
+            cands = [e for e in by_key.values()
+                     if e.get("app_name") == app
+                     and (e.get("arch") or "universal") == arch]
+            if cands:
+                prev_entry = max(
+                    cands,
+                    key=lambda e: normalize_version(
+                        e.get("resolved_version") or "0"))
         build, reasons = decide_entry(
-            entry, by_key.get(key), assets, sig, published_at,
+            entry, prev_entry, assets, sig, published_at,
             pinned, recommended, forced)
-        prev_version = (by_key.get(key) or {}).get("resolved_version") or ""
+        prev_version = (prev_entry or {}).get("resolved_version") or ""
+        old_sig = (prev_entry or {}).get("source_sig") or ""
+        # Same-version rebuilds post only when a KNOWN signature
+        # changed (genuine patch-only update) or forced. A rebuild
+        # merely to verify an unsigned/failed entry must not re-post
+        # the same version to Telegram (dedup rule).
+        post_same = bool(forced or (old_sig and sig and old_sig != sig))
         decisions[key] = {
             "build": build,
             "reasons": reasons,
             "source_sig": sig or "",
             "prev_version": prev_version,
+            "post_same_version": post_same,
         }
         print(f"{key:45} {'YES' if build else 'no':5} "
               f"{'; '.join(reasons) if reasons else 'up to date'}")
         if build:
-            matrix.append({**entry, "prev_version": prev_version})
+            matrix.append({**entry, "prev_version": prev_version,
+                           "allow_same_version": True})
 
     return {
         "matrix": matrix,

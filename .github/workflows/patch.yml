@@ -127,6 +127,7 @@ jobs:
           # Previous released version comes from the plan job; no
           # per-build manifest fetch anymore.
           PREV_VERSION: ${{ matrix.prev_version }}
+          ALLOW_SAME_VERSION: ${{ matrix.allow_same_version }}
           FORCE_BUILD: ${{ inputs.force }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FLARESOLVERR_URL: http://localhost:8192/v1
@@ -211,8 +212,11 @@ jobs:
           FORCE: ${{ inputs.force }}
         run: python3 scripts/publish_release.py
 
+      # Upload the manifest even when nothing posts: it stamps the
+      # source_sigs of successful rebuilds so they are not replanned,
+      # while failed entries keep their old/no sig and retry next run.
       - name: Publish GitHub Release (tag latest)
-        if: steps.publish.outputs.published == 'true'
+        if: steps.publish.outputs.manifest_ready == 'true'
         uses: softprops/action-gh-release@v2
         with:
           repository: mewshiam/Auto-build
@@ -253,7 +257,7 @@ jobs:
       # (the manifest is the authority for what stays) and only on a
       # full plan; failures inside are warnings, not job failures.
       - name: Prune stale release assets
-        if: always() && steps.publish.outputs.published == 'true'
+        if: always() && steps.publish.outputs.manifest_ready == 'true'
         env:
           PLAN_JSON: ${{ needs.plan.outputs.plan }}
           RELEASES_PAT: ${{ secrets.GITHUB_TOKEN }}
