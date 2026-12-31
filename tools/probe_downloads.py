@@ -324,6 +324,44 @@ def probe_uptodown_module(app, pkg, ver, code):
     return out
 
 
+def probe_uptodown_debug(app, pkg, ver, code):
+    import json as _json
+    from bs4 import BeautifulSoup
+    from src import uptodown
+    cfg_path = Path("apps/uptodown") / f"{app}.json"
+    config = _json.loads(cfg_path.read_text()) if cfg_path.exists() else {
+        "name": app, "package": pkg, "version": ver}
+    base_url, listing = uptodown._get_app_page(config, "/versions")
+    if not listing:
+        return f"no app page; slugs={uptodown.generate_possible_uptodown_names(config)[:5]}"
+    heading = BeautifulSoup(listing.content, "html.parser").find("h1", id="detail-app-name")
+    data_code = heading.get("data-code") if heading else None
+    out = f"base={base_url} data_code={data_code}"
+    seen = []
+    for page in range(1, 16):
+        response = uptodown._get(f"{base_url}/apps/{data_code}/versions/{page}")
+        if not response or response.status_code != 200:
+            out += f" page{page}=HTTP{getattr(response,'status_code',None)}"
+            break
+        try:
+            entries = (response.json() or {}).get("data") or []
+        except ValueError:
+            out += f" page{page}=badjson"
+            break
+        if not entries:
+            out += f" page{page}=empty"
+            break
+        vers = [e.get("version") for e in entries]
+        seen += vers
+        if any(ver in (v or "") for v in vers):
+            out += f" FOUND page{page} vers={vers}"
+            break
+    else:
+        out += " not in 15 pages"
+    out += f" first={seen[:3]} last={seen[-3:]} total={len(seen)}"
+    return out
+
+
 DEEP = [
     ("aptoide-api", probe_aptoide_api),
     ("uptodown", probe_uptodown),
@@ -343,6 +381,7 @@ DEEP = [
     ("rustore", probe_rustore),
     ("gplaydl", probe_gplaydl),
     ("uptodown-module", probe_uptodown_module),
+    ("uptodown-debug", probe_uptodown_debug),
 ]
 
 
