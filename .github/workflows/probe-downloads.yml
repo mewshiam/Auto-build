@@ -1,0 +1,42 @@
+name: Probe Download Sources
+
+# Temporary diagnostic: test alternative APK/APKS download sources for the
+# pinned versions that fail to download, from runner egress.
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      apps:
+        description: 'Space-separated apps (instagram youtube discord pinterest)'
+        required: false
+        type: string
+        default: 'instagram youtube discord pinterest'
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      flaresolverr:
+        image: ghcr.io/flaresolverr/flaresolverr:latest
+        ports:
+          - 8192:8191
+        options: --shm-size=1gb
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install requests beautifulsoup4
+
+      - name: Probe sources
+        run: python3 tools/probe_downloads.py ${{ inputs.apps }}
