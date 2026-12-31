@@ -295,6 +295,9 @@ def get_download_link_candidates(version: str, app_name: str, config: dict) -> l
         return []
     base_url, data_code, version_soup, _url = _find_version_page(version, app_name, config)
     if not version_soup:
+        logging.warning(
+            "Uptodown: no version page for %s v%s (base=%s code=%s)",
+            app_name, version, base_url, data_code)
         return []
     arch = config.get("arch", "universal")
     file_ids = _ordered_variant_ids(
@@ -302,6 +305,9 @@ def get_download_link_candidates(version: str, app_name: str, config: dict) -> l
     main_id = _file_id_from_page(version_soup)
     if main_id and main_id not in file_ids:
         file_ids.append(main_id)
+    logging.info(
+        "Uptodown %s v%s: base=%s code=%s variant_ids=%s",
+        app_name, version, base_url, data_code, file_ids)
     links = []
     for file_id in file_ids:
         try:
