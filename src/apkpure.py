@@ -264,9 +264,17 @@ def get_download_link(version: str, app_name: str, config: str) -> str:
         # 4) Regex for direct .xapk/.zip/.apk links sometimes used.
         # Keep the query string: signed delivery URLs 403 without it
         # (the old pattern stopped at ".apk", dropping "?sig=...").
-        match = re.search(r'href=[\'\"]?(https?://[^\'\">]+\.(?:xapk|zip|apk)(?:\?[^\'\">]*)?)[\'\">]?', html, flags=re.IGNORECASE)
-        if match:
-            dl_url = match.group(1).replace("&amp;", "&")
+        # Exclude APKPure's own-app promo link (apkpure.net/apkpure/com.apk
+        # is the first .apk href on download pages; run 81 pinterest and
+        # run 72 discord both "downloaded" it and 403'd). Prefer a link
+        # naming the package or version.
+        generic = [m.group(1).replace("&amp;", "&") for m in re.finditer(
+            r'href=[\'\"]?(https?://[^\'\">]+\.(?:xapk|zip|apk)(?:\?[^\'\">]*)?)[\'\">]?',
+            html, flags=re.IGNORECASE)
+            if "/apkpure/com.apk" not in m.group(1)]
+        generic.sort(key=lambda u: (package not in u and version not in u))
+        if generic:
+            dl_url = generic[0]
             # Log host+path (never the query: signed URLs) so a 403 on
             # this last-resort link is diagnosable from the build log.
             from urllib.parse import urlparse
