@@ -25,7 +25,7 @@ public release; this script:
 
 Env:
   PLAN_JSON      Output of the plan job (per-key decisions + sigs).
-  RELEASES_REPO  Default "mewshiam/Auto-build-releases".
+  RELEASES_REPO  Default "mewshiam/Auto-build".
   GITHUB_TOKEN   Read-only API token (rate limits).
   FORCE          "true" = changed includes downgrades (deliberate
                  repost; telegram_post.py still applies its guard
@@ -200,7 +200,7 @@ def prune_release_assets(gh: GitHub, repo: str, pat: str) -> int:
         print("Prune skipped: not a full plan.")
         return 0
     if not pat:
-        print("warning: no RELEASES_PAT; skipping asset prune.")
+        print("warning: no token; skipping asset prune.")
         return 0
     release = gh.ensure_release(repo, "")
     if release is None:
@@ -251,7 +251,7 @@ def _download(url: str, dest: Path) -> None:
 def main() -> int:
     plan = json.loads(os.environ.get("PLAN_JSON") or "{}")
     repo = os.environ.get("RELEASES_REPO",
-                          "mewshiam/Auto-build-releases").strip()
+                          "mewshiam/Auto-build").strip()
     force = os.environ.get("FORCE", "").strip().lower() == "true"
     run_id = os.environ.get("GITHUB_RUN_ID", "")
     gh = GitHub(os.environ.get("GITHUB_TOKEN", "").strip())
@@ -348,7 +348,8 @@ if __name__ == "__main__":
         prune_release_assets(
             _gh,
             os.environ.get("RELEASES_REPO",
-                           "mewshiam/Auto-build-releases").strip(),
-            os.environ.get("RELEASES_PAT", "").strip())
+                           "mewshiam/Auto-build").strip(),
+            (os.environ.get("RELEASES_PAT", "").strip()
+             or os.environ.get("GITHUB_TOKEN", "").strip()))
         sys.exit(0)
     sys.exit(main())

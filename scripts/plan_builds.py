@@ -41,8 +41,9 @@ and source signatures, consumed by scripts/publish_release.py).
 
 Env:
   RELEASES_REPO  Public repo with the "latest" release.
-                 Default "mewshiam/Auto-build-releases".
-  RELEASES_PAT   Token used only to create the release if missing.
+                 Default "mewshiam/Auto-build".
+  RELEASES_PAT   Token used only to create the release if missing
+                 (falls back to GITHUB_TOKEN; releases live on this repo).
   GITHUB_TOKEN   Token for GitHub API rate limits (read-only use).
   APP_INPUT      Build only this app (forced), empty = all.
   FORCE          "true" = rebuild every considered entry.
@@ -517,7 +518,7 @@ def plan(gh: GitHub, releases_repo: str, releases_pat: str,
         else:
             raise SystemExit(
                 f"Release 'latest' missing in {releases_repo} and no "
-                "RELEASES_PAT to create it; failing loudly.")
+                "token to create it; failing loudly.")
     else:
         assets = {a["name"]: a for a in release.get("assets") or []
                   if isinstance(a, dict) and a.get("name")}
@@ -587,8 +588,9 @@ def main() -> int:
     result = plan(
         gh,
         releases_repo=os.environ.get(
-            "RELEASES_REPO", "mewshiam/Auto-build-releases").strip(),
-        releases_pat=os.environ.get("RELEASES_PAT", "").strip(),
+            "RELEASES_REPO", "mewshiam/Auto-build").strip(),
+        releases_pat=(os.environ.get("RELEASES_PAT", "").strip()
+                      or os.environ.get("GITHUB_TOKEN", "").strip()),
         app_input=os.environ.get("APP_INPUT", "").strip(),
         force=os.environ.get("FORCE", "").strip().lower() == "true",
         dry_run=os.environ.get("DRY_RUN", "").strip() == "1",

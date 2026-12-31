@@ -1,8 +1,8 @@
 name: Build and Publish Patched Apps
 
-# Quota-aware pipeline (2026-12-22 rewrite):
-# The build repo is private, so Actions minutes come out of the free
-# included quota. The old workflow ran a full matrix job per app every
+# Quota-aware pipeline (2026-12-22 rewrite; repo public and releases
+# in this same repo since 2026-12-31):
+# The old workflow ran a full matrix job per app every
 # day (~90-105 job-minutes/day) and exhausted the quota. Now:
 #   plan    - ONE cheap stdlib-only job decides what actually changed
 #             (patch source signatures, pinned/recommended versions,
@@ -29,7 +29,7 @@ on:
         default: false
 
 permissions:
-  contents: read
+  contents: write  # publish releases on this repo itself
 
 concurrency:
   group: patch-${{ github.ref }}
@@ -49,13 +49,13 @@ jobs:
         uses: actions/checkout@v4
 
       # Stdlib only: no setup-python, no pip install. The planner also
-      # ensures the public "latest" release exists (old ensure-release
+      # ensures the "latest" release exists (old ensure-release
       # job) and fails loudly if the manifest cannot be read.
       - name: Plan builds from manifest + source signatures
         id: plan
         env:
-          RELEASES_REPO: mewshiam/Auto-build-releases
-          RELEASES_PAT: ${{ secrets.RELEASES_PAT }}
+          RELEASES_REPO: mewshiam/Auto-build
+          RELEASES_PAT: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APP_INPUT: ${{ inputs.app }}
           FORCE: ${{ inputs.force }}
@@ -155,12 +155,12 @@ jobs:
           echo "Records produced:"
           ls -la build_records/ 2>/dev/null || echo "(no records)"
 
-      - name: Upload APK + record to public release
+      - name: Upload APK + record to release
         if: steps.build.outputs.built == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          repository: mewshiam/Auto-build-releases
-          token: ${{ secrets.RELEASES_PAT }}
+          repository: mewshiam/Auto-build
+          token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: latest
           # No name/body: parallel jobs must not touch release metadata.
           # Asset names are unique per app|source|arch (record) and per
@@ -183,7 +183,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      RELEASES_REPO: mewshiam/Auto-build-releases
+      RELEASES_REPO: mewshiam/Auto-build
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -211,12 +211,12 @@ jobs:
           FORCE: ${{ inputs.force }}
         run: python3 scripts/publish_release.py
 
-      - name: Publish GitHub Release (tag latest, public repo)
+      - name: Publish GitHub Release (tag latest)
         if: steps.publish.outputs.published == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          repository: mewshiam/Auto-build-releases
-          token: ${{ secrets.RELEASES_PAT }}
+          repository: mewshiam/Auto-build
+          token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: latest
           name: Latest Patched Apps
           body_path: body.txt
@@ -233,7 +233,7 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          RELEASES_REPO: mewshiam/Auto-build-releases
+          RELEASES_REPO: mewshiam/Auto-build
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: latest
           APKS_DIR: release-apks
@@ -256,5 +256,5 @@ jobs:
         if: always() && steps.publish.outputs.published == 'true'
         env:
           PLAN_JSON: ${{ needs.plan.outputs.plan }}
-          RELEASES_PAT: ${{ secrets.RELEASES_PAT }}
+          RELEASES_PAT: ${{ secrets.GITHUB_TOKEN }}
         run: python3 scripts/publish_release.py --prune
