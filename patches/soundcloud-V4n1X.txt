@@ -1,5 +1,5 @@
 + AMOLED dark theme
 + Disable analytics
 + Disable consent popup
-+ Enable SoundCloud Go+
++ Enable SoundCloud Go
 + Material You dynamic theme

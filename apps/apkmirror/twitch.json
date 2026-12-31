@@ -5,5 +5,5 @@
     "arch": "arm64-v8a + armeabi-v7a",
     "dpi": "480-640dpi",
     "package": "tv.twitch.android.app",
-    "version": "31.8.0"
+    "version": "32.5.0"
 }
