@@ -732,3 +732,86 @@ def combine_bundles(paths: list[Path], out_path: Path) -> Path | None:
         logging.warning(f"Failed to combine bundle variants: {e}")
         out_path.unlink(missing_ok=True)
         return None
+
+
+def _manifest_version_code(data: bytes) -> int | None:
+    """android:versionCode from a binary AndroidManifest.xml, or None."""
+    import struct
+    if len(data) < 8 or struct.unpack_from("<HHI", data) != (3, 8, len(data)):
+        return None
+    version_index = None
+    offset = 8
+    while offset + 8 <= len(data):
+        kind, header, size = struct.unpack_from("<HHI", data, offset)
+        if header < 8 or size < header or offset + size > len(data):
+            return None
+        if kind == 0x0180:  # resource map
+            for index in range((size - header) // 4):
+                if struct.unpack_from("<I", data, offset + header + index * 4)[0] == 0x0101021B:
+                    version_index = index
+        elif kind == 0x0102:  # start element (root carries versionCode)
+            if header != 16 or size < header + 20:
+                return None
+            extension = offset + header
+            start, width, count = struct.unpack_from("<HHH", data, extension + 8)
+            if width != 20 or header + start + width * count > size:
+                return None
+            for index in range(count):
+                attribute = extension + start + index * width
+                _ns, name, _raw, _vs, _res, value_type, value = struct.unpack_from(
+                    "<IIIHBBI", data, attribute)
+                if version_index is not None and name == version_index and value_type in (0x10, 0x11):
+                    return value
+            return None
+        offset += size
+    return None
+
+
+def apk_version_code(path: Path) -> int | None:
+    """versionCode of a downloaded APK or split bundle (base APK), or None
+    when it cannot be determined. Callers must only reject a download on
+    positive evidence (a code that is provably not compatible)."""
+    if not path or not path.exists() or not zipfile.is_zipfile(path):
+        return None
+    try:
+        with zipfile.ZipFile(path, "r") as z:
+            names = z.namelist()
+            if "AndroidManifest.xml" in names:
+                return _manifest_version_code(z.read("AndroidManifest.xml"))
+            # Split bundle: base APK carries the manifest/versionCode.
+            bases = [n for n in names if n.endswith(".apk")
+                     and "config." not in n.rsplit("/", 1)[-1]]
+            for base in sorted(bases, key=len):
+                try:
+                    import io
+                    with zipfile.ZipFile(io.BytesIO(z.read(base))) as inner:
+                        if "AndroidManifest.xml" in inner.namelist():
+                            code = _manifest_version_code(inner.read("AndroidManifest.xml"))
+                            if code is not None:
+                                return code
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    return None
+
+
+def get_supported_version_codes(package_name: str, cli: str, patches: str) -> set[int]:
+    """versionCodes the patch bundle declares compatibility with, parsed
+    from Morphe CLI list-versions output ('48.1.3 [versionCodes:
+    ARM64_V8A=2024801030, ...]'). Empty set = not declared / unknown;
+    callers must not reject downloads then. Mirrors serve other build
+    variants of the same versionName (Instagram 458.0.0.58.163 from
+    APKPure is vc386514715, the bundle targets ARM64 vc386421780, and
+    its fingerprints do not match the APKPure variant)."""
+    if 'morphe' not in Path(cli).name.lower():
+        return set()
+    output = run_process(
+        ['java', '-jar', cli, 'list-versions', '-f', package_name,
+         '--patches', patches],
+        capture=True, silent=True, check=False) or ""
+    codes = {int(c) for c in re.findall(r"=\s*(\d{6,})", output)
+             if "versionCode" in output}
+    if codes:
+        logging.info(f"Bundle-compatible versionCodes for {package_name}: {sorted(codes)}")
+    return codes

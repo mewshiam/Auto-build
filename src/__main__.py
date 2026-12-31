@@ -237,6 +237,20 @@ def run_build(app_name: str, source: str, arch: str = "universal") -> str | None
         downloader.download_apkcombo,
     ]
 
+    # Bundle-declared compatible versionCodes (empty = not declared).
+    compatible_codes: set[int] = set()
+    for cfg_dir in ("apkmirror", "apkpure", "aptoide", "uptodown"):
+        cfg_path = Path("apps") / cfg_dir / f"{app_name}.json"
+        if cfg_path.exists():
+            try:
+                package = json.loads(cfg_path.read_text(encoding="utf-8")).get("package", "")
+            except Exception:
+                package = ""
+            if package:
+                compatible_codes = utils.get_supported_version_codes(
+                    package, str(cli), str(patches))
+                break
+
     input_apk = None
     version = None
     candidates: list[str] = []
@@ -266,6 +280,23 @@ def run_build(app_name: str, source: str, arch: str = "universal") -> str | None
             )
             apk_path.unlink(missing_ok=True)
             continue
+        # Reject build variants the patches do not target. Mirrors serve
+        # several builds of one versionName; the bundle's fingerprints
+        # match only its declared versionCodes (Instagram 458.0.0.58.163:
+        # APKPure vc386514715 vs bundle ARM64 vc386421780 — forced
+        # patching then fails fingerprint matching). Discarding here lets
+        # the next source (e.g. the GitHub storage mirror) serve the
+        # correct variant instead of failing the whole build.
+        if compatible_codes:
+            code = utils.apk_version_code(apk_path)
+            if code is not None and code not in compatible_codes:
+                logging.warning(
+                    f"Discarding download from {method.__name__}: versionCode "
+                    f"{code} is not bundle-compatible {sorted(compatible_codes)}; "
+                    f"trying next source"
+                )
+                apk_path.unlink(missing_ok=True)
+                continue
         input_apk, version, candidates = apk_path, ver, cands
         used_method = method
         break
