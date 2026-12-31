@@ -32,7 +32,7 @@ S.headers.update({
 APPS = {
     "instagram": ("com.instagram.android", "458.0.0.58.163", 386421780),
     "youtube": ("com.google.android.youtube", "21.35.448", None),
-    "discord": ("com.discord", "351.11", None),
+    "discord": ("com.discord", "351.11", 351011),
     "pinterest": ("com.pinterest", "14.47.0", None),
 }
 MAX_BYTES = 300 * 1024 * 1024
@@ -292,6 +292,8 @@ def probe_gplaydl(app, pkg, ver, code):
         return "gplaydl not installed"
     if not code:
         return "no known versionCode to request"
+    auth = subprocess.run(["gplaydl", "auth"], capture_output=True, text=True, timeout=300)
+    auth_tail = (auth.stdout + auth.stderr).strip().splitlines()[-2:]
     outdir = tempfile.mkdtemp(prefix="gplay-")
     t0 = time.time()
     try:
@@ -301,7 +303,8 @@ def probe_gplaydl(app, pkg, ver, code):
         files = sorted(str(f) for f in Path(outdir).rglob("*.apk"))
         sizes = [f"{Path(f).name}={Path(f).stat().st_size/1e6:.1f}MB" for f in files]
         tail = (proc.stdout + proc.stderr).strip().splitlines()[-3:]
-        return (f"rc={proc.returncode} {time.time()-t0:.0f}s files={sizes} "
+        return (f"auth_rc={auth.returncode} auth_tail={auth_tail} "
+                f"rc={proc.returncode} {time.time()-t0:.0f}s files={sizes} "
                 f"tail={tail}")
     except Exception as e:
         return f"ERROR {type(e).__name__}: {str(e)[:140]}"
@@ -362,6 +365,23 @@ def probe_uptodown_debug(app, pkg, ver, code):
     return out
 
 
+def probe_androidpot(app, pkg, ver, code):
+    if not code:
+        return "no known versionCode"
+    url = f"https://androidpot.net/apps/{pkg}/download/{code}"
+    r, info = page_info(url, [ver])
+    out = f"{url}: {info}"
+    if r and r.status_code == 200:
+        dls = links_matching(r.text, r.url, r"\.(xapk|apk)(\?|$)|/download/")
+        out += f" dl_links={dls[:4]}"
+        for d in dls[:3]:
+            if d.rstrip("/").endswith(str(code)):
+                continue
+            out += " | " + verify_download(d, app, ver, code, referer=r.url)
+            break
+    return out
+
+
 DEEP = [
     ("aptoide-api", probe_aptoide_api),
     ("uptodown", probe_uptodown),
@@ -382,6 +402,7 @@ DEEP = [
     ("gplaydl", probe_gplaydl),
     ("uptodown-module", probe_uptodown_module),
     ("uptodown-debug", probe_uptodown_debug),
+    ("androidpot-dl", probe_androidpot),
 ]
 
 
