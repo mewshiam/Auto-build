@@ -226,11 +226,16 @@ def run_build(app_name: str, source: str, arch: str = "universal") -> str | None
     logging.info(f"✅ Using CLI: {cli.name}")
     logging.info(f"✅ Using patches: {patches.name}")
 
+    # Uptodown first: its mobile API is the only source verified to deliver
+    # exact pinned versions from CI runners (2026-12-31 probe); APKMirror's
+    # Cloudflare challenge is unsolvable there and each blocked source
+    # ahead of a working one burns minutes per build. The versionCode gate
+    # in the downloader still rejects wrong build variants from any source.
     download_methods = [
+        downloader.download_uptodown,
         downloader.download_apkmirror,
         downloader.download_apkpure,
         downloader.download_aptoide,
-        downloader.download_uptodown,
         downloader.download_apkfab,
         downloader.download_github,
         downloader.download_codeberg,
