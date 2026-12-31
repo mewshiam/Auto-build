@@ -1,17 +1,12 @@
 name: Build and Publish Patched Apps
 
-# Quota-aware pipeline (2026-12-22 rewrite; repo public and releases
-# in this same repo since 2026-12-31):
-# The old workflow ran a full matrix job per app every
-# day (~90-105 job-minutes/day) and exhausted the quota. Now:
-#   plan    - ONE cheap stdlib-only job decides what actually changed
-#             (patch source signatures, pinned/recommended versions,
-#             manifest + asset state). No-change day = ~1 minute total.
-#   build   - matrix over ONLY the planned entries; skipped entirely
-#             when nothing changed.
-#   publish - merges records into the cumulative manifest, uploads it,
-#             posts changed apps to Telegram. One job, local prev
-#             manifest, no CDN freshness retry loop.
+# Rebuilt pipeline (2026-12-31, see REBUILD_PLAN.md):
+#   plan    - desired state (config + source signatures + recommended
+#             versions) diffed against the manifest, the ONLY state.
+#   build   - matrix over changed entries only; per-app isolation.
+#   publish - merge records -> manifest -> Telegram -> finalize posted
+#             state per app -> prune. Failures never advance state;
+#             failed entries replan, failed posts retry post-only.
 
 on:
   schedule:
@@ -43,23 +38,18 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       has_updates: ${{ steps.plan.outputs.has_updates }}
+      has_posts: ${{ steps.plan.outputs.has_posts }}
       plan: ${{ steps.plan.outputs.plan }}
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      # Stdlib only: no setup-python, no pip install. The planner also
-      # ensures the "latest" release exists (old ensure-release
-      # job) and fails loudly if the manifest cannot be read.
-      - name: Plan builds from manifest + source signatures
+      - uses: actions/checkout@v4
+      - name: Plan from manifest + source signatures
         id: plan
         env:
           RELEASES_REPO: mewshiam/Auto-build
-          RELEASES_PAT: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APP_INPUT: ${{ inputs.app }}
           FORCE: ${{ inputs.force }}
-        run: python3 scripts/plan_builds.py
+        run: python3 pipeline/plan.py
 
   build-apps:
     name: Build ${{ matrix.app_name }} (${{ matrix.arch }})
@@ -78,37 +68,27 @@ jobs:
       matrix:
         include: ${{ fromJson(needs.plan.outputs.matrix) }}
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
           cache: pip
-
       - name: Install Dependencies
         run: |
           pip install -r requirements.txt
           pip install requests beautifulsoup4
-
-      - name: Setup Java 21
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '21'
-
       - name: Wait for FlareSolverr
         run: |
-          echo "Waiting for FlareSolverr to be ready..."
           for i in $(seq 1 60); do
             if curl -s http://localhost:8192/ > /dev/null 2>&1; then
-              echo "FlareSolverr is ready."
-              break
+              echo "FlareSolverr is ready."; break
             fi
             sleep 2
           done
-
       - name: Prepare signing keystore
         env:
           KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
@@ -117,15 +97,12 @@ jobs:
           mkdir -p keystore
           echo "$KEYSTORE_B64" | base64 -d > keystore/release.p12
           test -s keystore/release.p12
-
       - name: Build APK
         id: build
         env:
           APP_NAME: ${{ matrix.app_name }}
           SOURCE: ${{ matrix.source }}
           ARCH: ${{ matrix.arch }}
-          # Previous released version comes from the plan job; no
-          # per-build manifest fetch anymore.
           PREV_VERSION: ${{ matrix.prev_version }}
           ALLOW_SAME_VERSION: ${{ matrix.allow_same_version }}
           FORCE_BUILD: ${{ inputs.force }}
@@ -140,7 +117,6 @@ jobs:
           echo "Building ${{ matrix.app_name }} with ${{ matrix.source }} for ${{ matrix.arch }}..."
           sleep $((RANDOM % 5))
           python -m src
-
       - name: Record Build Outputs
         if: always()
         env:
@@ -151,11 +127,9 @@ jobs:
           mkdir -p build_records
           for apk in *.apk; do
             [ -e "$apk" ] || continue
-            APK_PATH="$apk" python scripts/record_build.py || true
+            APK_PATH="$apk" python pipeline/record.py || true
           done
-          echo "Records produced:"
           ls -la build_records/ 2>/dev/null || echo "(no records)"
-
       - name: Upload APK + record to release
         if: steps.build.outputs.built == 'true'
         uses: softprops/action-gh-release@v2
@@ -163,9 +137,6 @@ jobs:
           repository: mewshiam/Auto-build
           token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: latest
-          # No name/body: parallel jobs must not touch release metadata.
-          # Asset names are unique per app|source|arch (record) and per
-          # app|arch|version (APK), so parallel uploads never collide.
           files: |
             *.apk
             build_records/*.json
@@ -173,92 +144,29 @@ jobs:
           generate_release_notes: false
 
   publish:
-    name: Publish Release + Post to Telegram
+    name: Publish + Post to Telegram
     needs: [plan, build-apps]
-    # Run even when some matrix builds failed (publish what succeeded),
-    # but not when there was nothing to build or the run was cancelled.
     if: >-
       always() && needs.plan.result == 'success' &&
-      needs.plan.outputs.has_updates == 'true' &&
+      (needs.plan.outputs.has_updates == 'true' ||
+       needs.plan.outputs.has_posts == 'true') &&
       needs.build-apps.result != 'cancelled'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      RELEASES_REPO: mewshiam/Auto-build
+    timeout-minutes: 20
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
           cache: pip
-
       - name: Install Dependencies
         run: pip install requests jdatetime Pillow
-
-      # Computes changed keys from the plan + fresh build records,
-      # writes manifest.json / body.txt / changed.json /
-      # prev-manifest.json locally and downloads the changed APKs.
-      # The previous manifest is read before anything is uploaded and
-      # telegram_post.py consumes the local copy, so there is no CDN
-      # propagation race (the old 18x10s freshness retry loop is gone).
-      - name: Merge manifest and collect changed APKs
-        id: publish
+      - name: Merge manifest, post, finalize, prune
         env:
           PLAN_JSON: ${{ needs.plan.outputs.plan }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          FORCE: ${{ inputs.force }}
-        run: python3 scripts/publish_release.py
-
-      # Upload the manifest even when nothing posts: it stamps the
-      # source_sigs of successful rebuilds so they are not replanned,
-      # while failed entries keep their old/no sig and retry next run.
-      - name: Publish GitHub Release (tag latest)
-        if: steps.publish.outputs.manifest_ready == 'true'
-        uses: softprops/action-gh-release@v2
-        with:
-          repository: mewshiam/Auto-build
-          token: ${{ secrets.GITHUB_TOKEN }}
-          tag_name: latest
-          name: Latest Patched Apps
-          body_path: body.txt
-          # APKs are already on the release (matrix jobs uploaded them).
-          files: |
-            manifest.json
-            body.txt
-            prev-manifest.json
-          make_latest: true
-          generate_release_notes: false
-
-      - name: Post new builds to Telegram
-        if: steps.publish.outputs.published == 'true'
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           RELEASES_REPO: mewshiam/Auto-build
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: latest
-          APKS_DIR: release-apks
-          RECORDS_DIR: build_records
-          PREV_MANIFEST_PATH: prev-manifest.json
-          # Post exactly the keys publish_release.py computed as changed
-          # (same-version patch-only updates included, downgrades not).
-          CHANGED_KEYS_FILE: changed.json
-          # NOTE: telegram_post.py compares FORCE_POST against "1"; the
-          # boolean workflow input renders as "true"/"false".
-          FORCE_POST: ${{ inputs.force && '1' || '0' }}
-        run: |
-          python scripts/telegram_post.py
-
-      # Delete superseded APKs / stale build records so the release
-      # does not grow forever. Runs after the new manifest is uploaded
-      # (the manifest is the authority for what stays) and only on a
-      # full plan; failures inside are warnings, not job failures.
-      - name: Prune stale release assets
-        if: always() && steps.publish.outputs.manifest_ready == 'true'
-        env:
-          PLAN_JSON: ${{ needs.plan.outputs.plan }}
-          RELEASES_PAT: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 scripts/publish_release.py --prune
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          FORCE: ${{ inputs.force }}
+        run: python3 pipeline/publish.py

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for the APKMirror download fix + telegram changed-keys.
+"""Unit tests for the APKMirror download fix + telegram caption.
 
 Mocks only, no network. Skips cleanly when optional deps are absent.
 
@@ -12,45 +12,19 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "scripts"))
 
 
-class TelegramChangedKeys(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        try:
-            import telegram_post
-        except Exception as e:  # requests missing etc.
-            raise unittest.SkipTest(f"telegram_post unavailable: {e}")
-        cls.tp = telegram_post
-
-    def test_changed_keys_exact(self):
-        tp = self.tp
-        prev = {"a|s|universal": "1.0", "b|s|universal": "2.0"}
-        changed = {"a|s|universal"}
-        # In changed set, same version (patch-only) -> post.
-        self.assertTrue(tp.should_post("a|s|universal", "1.0", prev,
-                                       False, changed)[0])
-        # Not in changed set -> skip even if newer.
-        self.assertFalse(tp.should_post("b|s|universal", "2.1", prev,
-                                        False, changed)[0])
-
-    def test_changed_keys_downgrade_blocked(self):
-        tp = self.tp
-        prev = {"a|s|universal": "1.1"}
-        self.assertFalse(tp.should_post("a|s|universal", "1.0", prev,
-                                        False, {"a|s|universal"})[0])
-        # Forced post overrides the guard.
-        self.assertTrue(tp.should_post("a|s|universal", "1.0", prev,
-                                       True, {"a|s|universal"})[0])
-
-    def test_legacy_behavior_without_changed_keys(self):
-        tp = self.tp
-        prev = {"a|s|universal": "1.0"}
-        self.assertFalse(tp.should_post("a|s|universal", "1.0", prev,
-                                        False, None)[0])
-        self.assertTrue(tp.should_post("a|s|universal", "1.1", prev,
-                                       False, None)[0])
+class TelegramCaption(unittest.TestCase):
+    def test_caption_has_version_date_patches_link(self):
+        from pipeline import telegram
+        caption = telegram.build_caption(
+            "wps-office", "HaiGH-Space", "26.11.2",
+            "https://example.invalid/wps.apk", True,
+            date_str="۱۰ دی ۱۴۰۵")
+        self.assertIn("WPS Office", caption)
+        self.assertIn("26.11.2", caption)
+        self.assertIn("Unlock Premium & VIP", caption)
+        self.assertIn("https://example.invalid/wps.apk", caption)
 
 
 class _FakeResponse:

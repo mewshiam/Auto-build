@@ -1,171 +1,113 @@
-# Auto build — Patched Android Apps
+# Auto-build — Patched Android Apps
 
 Daily CI pipeline that downloads popular Android apps, applies community
-patches (Morphe / ReVanced and others), signs the result, publishes a
-GitHub Release, and posts every **new version** to a Telegram channel.
+patches (Morphe / ReVanced), signs them with one private key, publishes
+them to this repo's GitHub Release (tag `latest`), and posts every
+genuinely new version to Telegram [@underground_typeshit](https://t.me/underground_typeshit).
 
 This repository is **public** and holds both the build automation and
-the built APKs (GitHub Releases, tag `latest`), so channel subscribers
-can download them directly from here.
+the built APKs (release assets), so channel subscribers can download
+directly from here. Architecture and state model: [REBUILD_PLAN.md](REBUILD_PLAN.md).
 
-Channel: [@underground_typeshit](https://t.me/underground_typeshit)
-
-## Attribution
-
-This repository is based on
-[RookieEnough/Morphe-AutoBuilds](https://github.com/RookieEnough/Morphe-AutoBuilds)
-(GPL-3.0) — the Python build engine (`src/`), the app/source
-definitions (`apps/`, `sources/`), the patch-selection files
-(`patches/`) and the public signing keystore are taken from that
-project, with thanks. The changes here are:
-
-- a curated 14-app list focused on apps Iranian users actually use,
-- GitHub Releases in this repo instead of GitLab releases
-  (tag `latest`),
-- a Telegram posting step (`scripts/telegram_post.py`) that sends each
-  new build to the channel with the app icon, the enabled patches, the
-  patch date and the app version.
+Based on [RookieEnough/Morphe-AutoBuilds](https://github.com/RookieEnough/Morphe-AutoBuilds)
+(GPL-3.0): the patch engine + downloaders (`src/`), app/source
+definitions (`apps/`, `sources/`) and patch-selection files (`patches/`)
+originate there. The orchestration (`pipeline/`) is a clean rebuild
+(2026-12-31).
 
 ## How it works
 
-1. **Daily build** — `.github/workflows/patch.yml` runs every day at
-   06:00 UTC (and can be triggered manually). It builds a matrix from
-   `patch-config.json` × `arch-config.json`, downloads the base APK from
-   APKMirror / APKPure / Uptodown / Aptoide (via FlareSolverr), patches
-   it with the Morphe/ReVanced CLI, and signs it with the **private**
-   keystore (decoded in CI from the `SIGNING_KEYSTORE_BASE64` secret;
-   the public keystore in `keystore/public.jks` is only the fallback
-   for local runs). Each built APK and its build record are uploaded
-   **straight to this repo's release** (tag `latest`) — no GitHub
-   Actions artifacts are used anywhere, so the 500 MB artifact storage
-   quota can never block a build.
-2. **Release** — the release job downloads the build records from the
-   release, rebuilds the **cumulative** `manifest.json` (app,
-   source, arch, version per build — apps skipped one day stay in it),
-   and publishes `manifest.json` + release notes (`body.txt`, new /
-   changed apps only) + the previous manifest (`prev-manifest.json`)
-   to the GitHub Release with tag `latest` on this repository (using
-   the workflow's own `GITHUB_TOKEN`, `contents: write`). The repo is
-   public, so download links in the Telegram posts work for everyone.
-3. **Telegram** — `scripts/telegram_post.py` downloads **only the
-   APKs that are new or changed** vs the previous manifest and posts
-   them to the channel. Each post carries:
-   - the app icon (extracted from the APK with `aapt2`),
-   - the enabled patches (the `+` lines of `patches/<app>-<source>.txt`),
-   - the patch date (Shamsi date, Asia/Tehran),
-   - the app version.
+The **manifest on the `latest` release is the only state**: per app it
+records published version, patch-source signature, asset name, and the
+version/signature/message-id last posted to Telegram. State advances
+only on success of each step, so failed builds replan next run and
+failed posts retry post-only — never duplicates, never downgrades.
 
-### The 50 MB Telegram rule
+1. **Plan** (`pipeline/plan.py`, ~1 min) — desired state (config +
+   latest patch-source signatures + recommended versions) diffed
+   against the manifest. Unchanged day = empty matrix.
+2. **Build** — matrix over changed entries only. Downloads the stock
+   APK (APKMirror via FlareSolverr, fallbacks APKPure/Uptodown/Aptoide;
+   telegram.org for Telegram), patches with Morphe/ReVanced CLI, signs
+   with the private keystore from secrets (fails loudly if missing),
+   uploads APK + build record straight to the release. One app failing
+   never blocks the others.
+3. **Publish** (`pipeline/publish.py`) — merges fresh records into the
+   manifest, uploads it, posts new versions to Telegram (≤50 MB as
+   document; larger as icon photo + release link; caption = icon,
+   version, Shamsi patch date, patch features), finalizes posted state
+   per app immediately after each post, prunes superseded assets.
 
-The Telegram Bot API refuses documents larger than 50 MB, and patched
-APKs for apps like YouTube or Instagram are bigger than that. So:
-
-- APK **≤ 50 MB** → sent as a document, with the app icon as the
-  thumbnail and the caption above.
-- APK **> 50 MB** → the icon is sent as a photo with the same caption
-  plus a download link to the GitHub Release asset.
-
-## Apps (14)
+## Apps (14, 15 entries)
 
 | App | Patch source |
 | --- | --- |
 | YouTube | morphe |
-| YouTube Music | morphe |
-| SoundCloud | Hoo |
+| YouTube Music (arm64-v8a + armeabi-v7a) | morphe |
+| SoundCloud | V4n1X |
 | Instagram | piko |
 | TikTok | icysymmetra |
 | X | piko |
-| Pinterest | binarymend |
+| Pinterest | browzomje |
 | Telegram | rushiranpise |
-| CamScanner | Hoo |
-| Duolingo | Hoo |
-| WPS Office | Hoo |
+| CamScanner | rushiranpise |
+| Duolingo | hxreborn |
+| WPS Office | HaiGH-Space |
 | Discord | venusisjaded |
 | Twitch | lurk |
 | Truecaller | heval |
 
-## Required secrets
+Patch policy: all default patches on; `patches/<app>-<source>.txt`
+only force-includes default-off patches or excludes. Never enabled:
+Clone/package-change, certificate-pinning override, trust user
+certificates, disable Play Store updates. No MicroG for Duolingo/YouTube.
 
-Set these in the repository Settings → Secrets and variables → Actions:
+## Config format (panel-compatible)
+
+The auto-build panel exports the same files the pipeline reads —
+format unchanged by the rebuild:
+
+- `patch-config.json` — `{"patch_list": [{"app_name", "source"}, …]}`
+- `arch-config.json` — per app+source architecture list
+- `apps/<store>/<app>.json` — package, pinned `version` ("" = latest
+  recommended), download definition
+- `sources/<source>.json` — patch-source repos (CLI + patches)
+- `patches/<app>-<source>.txt` — `+ name` include / `- name` exclude
+
+## Required secrets
 
 | Secret | Value |
 | --- | --- |
-| `TELEGRAM_BOT_TOKEN` | Token of the Telegram bot (from @BotFather). |
-| `TELEGRAM_CHAT_ID` | The channel: `-1003737844626` (or `@underground_typeshit`). A public channel `@username` or a `-100...` id both work. |
-| `SIGNING_KEYSTORE_BASE64` | The private signing keystore (PKCS12), base64-encoded. All APKs are signed with this one key so updates install cleanly; the workflow fails loudly if it is missing instead of silently falling back to the public keystore. |
-| `SIGNING_KEYSTORE_PASSWORD` | Password of the private keystore. |
-| `SIGNING_KEY_ALIAS` | Key alias inside the keystore (`autobuild`). |
-| `SIGNING_KEY_PASSWORD` | Password of the signing key itself. |
+| `TELEGRAM_BOT_TOKEN` | Bot token (bot must be channel admin, can post) |
+| `TELEGRAM_CHAT_ID` | Channel id / @username |
+| `SIGNING_KEYSTORE_BASE64` | Private PKCS12 keystore, base64 |
+| `SIGNING_KEYSTORE_PASSWORD` | Keystore password |
+| `SIGNING_KEY_ALIAS` | Key alias |
+| `SIGNING_KEY_PASSWORD` | Key password |
 
-The bot **must be an admin of the channel** with permission to post
-messages. If either Telegram secret is missing, the Telegram step prints a
-warning and exits successfully — the build and release still happen.
+## Manual runs & local use
 
-## Adding or removing apps
-
-1. Add the app to `patch-config.json`:
-   `{"app_name": "youtube", "source": "morphe"}`.
-   The `source` must have a definition in `sources/<source>.json`, and
-   the app must have at least one definition in `apps/<store>/`
-   (APKMirror, APKPure, Uptodown, Aptoide, …).
-2. Add the app to `arch-config.json` (usually `["universal"]`).
-3. Optionally add `patches/<app>-<source>.txt` to choose patches:
-   `+ patch-name` to force-include, `- patch-name` to exclude. Without
-   this file the patch set's defaults are used.
-
-To remove an app, delete its entries from both JSON files.
-
-## Manual builds
-
-- **Actions → Build and Publish Patched Apps → Run workflow**: build
-  all apps, or a single app (`app` input). `force` re-posts to
-  Telegram even when the version is unchanged.
-- **Actions → Manual Single-App Build → Run workflow**: builds one
-  app and uploads the APK to this repo's releases (tag `manual`,
-  no release update, no Telegram post).
-
-## Local build
-
-```bash
-git clone https://github.com/mewshiam/Auto-build.git
-cd Auto-build
-pip install -r requirements.txt
-pip install requests beautifulsoup4
-export APP_NAME="youtube"
-export SOURCE="morphe"
-python -m src
-```
-
-Prerequisites: Python 3.11+, a Java runtime, `zip`, and `apksigner`
-from the Android SDK build-tools.
-
-Test the Telegram step without sending anything:
-
-```bash
-export TELEGRAM_CHAT_ID=-1003737844626
-export RELEASES_REPO=mewshiam/Auto-build
-export DRY_RUN=1
-python scripts/telegram_post.py
-```
+- Actions → **Build and Publish Patched Apps**: all apps, one app
+  (`app` input), or `force` (rebuild + repost).
+- Actions → **Manual Single-App Build**: one APK to tag `manual`,
+  no manifest/Telegram.
+- Local build: `APP_NAME=youtube SOURCE=morphe python -m src`
+  (Python 3.11+, Java, `zip`, `apksigner`).
+- Tests: `python3 -m unittest discover -s tests`
 
 ## Costs and limits
 
-- This repository is **public**, so Actions minutes are unlimited on
-  the free plan and downloads cost nothing and need no access. The
-  planner still skips unchanged apps, so a no-change day is ~1 minute.
-- No GitHub Actions artifacts are used anywhere in the pipeline, so
-  the 500 MB free artifact storage quota cannot block uploads.
-- GitHub Releases have no practical size limit for these APKs.
-- Telegram Bot API: 50 MB per document (see above).
+Public repo ⇒ unlimited Actions minutes; planner still skips unchanged
+apps. No Actions artifacts anywhere. Telegram Bot API document cap
+50 MB (handled above).
 
 ## Disclaimer
 
-This repository hosts **no APK files and no copyrighted media** — all
-builds are produced in CI from third-party sources and are never
-committed here. APKs live only as release assets in this repository. It is a build-automation toolkit for educational and
-personal use, not affiliated with the Morphe team, the ReVanced team,
-or any app publisher. You are responsible for complying with the
-licenses and terms of the apps and patch sources you use.
+No APKs or copyrighted media are committed here; builds are produced
+in CI from third-party sources and live only as release assets.
+Educational/personal use; not affiliated with Morphe, ReVanced, or
+any app publisher. You are responsible for complying with the licenses
+and terms of the apps and patch sources you use.
 
 ## License
 
