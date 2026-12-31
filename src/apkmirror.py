@@ -332,7 +332,11 @@ def _scrape_release_url_from_soup(soup, version: str, config: dict, build_number
                     exclude = config.get('exclude_variant', '')
                     if exclude and exclude.lower() in href.lower():
                         continue
-                    priority = 0 if href.rstrip('/').endswith('-release') else 1
+                    # A beta/alpha page slug also ends in -release
+                    # (…-2026-11-20-beta-release); it is not the release
+                    # channel and must not win over / masquerade as it.
+                    slug = href.rstrip('/')
+                    priority = 0 if slug.endswith('-release') and '-beta-' not in slug and '-alpha-' not in slug else 1
                     candidates.append((priority, link['href']))
             
             if candidates:
@@ -390,8 +394,10 @@ def find_release_page_from_main(version: str, config: dict, build_number: str = 
         return None
 
 def get_download_link(version: str, app_name: str, config: dict, arch: str = None) -> str:
-    global _blocked_by_cloudflare
-    _blocked_by_cloudflare = False
+    # NOTE: _blocked_by_cloudflare is deliberately NOT reset here. A
+    # Cloudflare block is a property of this runner/host, not of the
+    # candidate version; resetting it made pinterest re-solve the same
+    # app page for all 6 candidate versions (~65s each, run 72).
     if not version:
         logging.error(f"No version provided for {app_name}")
         return None
@@ -401,6 +407,13 @@ def get_download_link(version: str, app_name: str, config: dict, arch: str = Non
     version = extract_base_version(version)
     if version != original_version:
         logging.info(f"Stripped variant from version: {original_version} -> {version}")
+    # A bundle-compatible "-release" version must not be satisfied by the
+    # beta/alpha build of the same numeric version (SoundCloud
+    # 2026.11.20-beta downloaded for 2026.11.20-release; every patch then
+    # skipped as incompatible). Exclude those channels from the scrape so
+    # the downloader falls through to the next compatible version instead.
+    if original_version.lower().endswith('-release') and not config.get('exclude_variant'):
+        config = {**config, 'exclude_variant': 'beta'}
         
     target_arch = arch if (arch and arch != "universal") else config.get('arch', 'universal')
     
@@ -866,8 +879,7 @@ def get_architecture_criteria(arch: str) -> dict:
     return arch_mapping.get(arch, "universal")
     
 def get_latest_version(app_name: str, config: dict) -> str:
-    global _blocked_by_cloudflare
-    _blocked_by_cloudflare = False
+    # _blocked_by_cloudflare not reset: see get_download_link.
     # First try: get from main app page (e.g. /apk/org/name/)
     try:
         main_url = f"{base_url}/apk/{config['org']}/{config['name']}/"

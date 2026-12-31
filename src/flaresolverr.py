@@ -14,10 +14,57 @@ import json
 import logging
 import os
 import urllib.request
+from urllib.parse import urlparse
 
 
 def _flaresolverr_url() -> str:
     return os.environ.get("FLARESOLVERR_URL", "http://localhost:8192/v1")
+
+
+# --- Per-host circuit breaker ---------------------------------------------
+# A Cloudflare challenge that FlareSolverr cannot solve is a property of
+# (host, runner IP), not of the app version being requested. Run 72
+# (pinterest, 6 candidate versions) proved the cost of ignoring that:
+# the same APKMirror app page, Aptoide versions page and APKCombo host
+# were re-solved for every version -- 6x ~65s + 6x ~46s + 18x ~27s of
+# challenge timeouts, ~21 min of the 25 min build budget, all failing
+# identically. After _CIRCUIT_THRESHOLD consecutive solve failures for a
+# host, solve() fails fast for that host for the rest of the build; one
+# success resets the count. State is module-level, so it is shared across
+# candidate versions and across download sources within the build job.
+try:
+    _CIRCUIT_THRESHOLD = max(
+        1, int(os.environ.get("FLARESOLVERR_CIRCUIT_THRESHOLD", "2")))
+except ValueError:
+    _CIRCUIT_THRESHOLD = 2
+_host_failures: dict[str, int] = {}
+
+
+def _host(url: str) -> str:
+    return (urlparse(url).hostname or "").lower()
+
+
+def circuit_open(url: str) -> bool:
+    """True when this host has repeatedly defeated FlareSolverr this build."""
+    return _host_failures.get(_host(url), 0) >= _CIRCUIT_THRESHOLD
+
+
+def reset_circuit() -> None:
+    """Forget all per-host failure counts (tests / new build)."""
+    _host_failures.clear()
+
+
+def _record_result(url: str, ok: bool) -> None:
+    host = _host(url)
+    if ok:
+        _host_failures.pop(host, None)
+        return
+    _host_failures[host] = _host_failures.get(host, 0) + 1
+    if _host_failures[host] == _CIRCUIT_THRESHOLD:
+        logging.warning(
+            f"FlareSolverr circuit open for {host}: "
+            f"{_CIRCUIT_THRESHOLD} consecutive challenge failures; "
+            "skipping further solves for this host in this build")
 
 
 def _is_available() -> bool:
@@ -54,6 +101,10 @@ def solve(url: str, timeout: int = 60, wait_seconds: int = 0) -> dict | None:
     ``wait_seconds`` asks FlareSolverr to let the page settle after load
     (e.g. so JS-rendered tables/links appear) before capturing HTML.
     """
+    if circuit_open(url):
+        logging.debug(f"FlareSolverr circuit open for {_host(url)}, "
+                      f"not solving {url}")
+        return None
     if not _is_available():
         logging.debug("FlareSolverr not available, skipping bypass")
         return None
@@ -77,13 +128,16 @@ def solve(url: str, timeout: int = 60, wait_seconds: int = 0) -> dict | None:
         )
         with urllib.request.urlopen(req, timeout=timeout + 10) as resp:
             if resp.status != 200:
+                _record_result(url, ok=False)
                 return None
             data = json.loads(resp.read().decode("utf-8", errors="ignore"))
             if data.get("status") != "ok":
                 logging.warning(
                     f"FlareSolverr failed for {url}: {data.get('message', 'unknown')}")
+                _record_result(url, ok=False)
                 return None
             solution = data.get("solution", {})
+            _record_result(url, ok=True)
             return {
                 "html": solution.get("response", ""),
                 "cookies": {
@@ -95,17 +149,26 @@ def solve(url: str, timeout: int = 60, wait_seconds: int = 0) -> dict | None:
                 "url": solution.get("url", url),
             }
     except Exception as e:
+        # Includes FlareSolverr's HTTP 500 on challenge timeout -- the
+        # run-72 failure mode for apkmirror.com / aptoide / apkcombo.
         logging.warning(f"FlareSolverr error for {url}: {e}")
+        _record_result(url, ok=False)
         return None
 
 
 class FlareSolverrResponse:
     """Response-like object for FlareSolverr results."""
 
-    def __init__(self, url: str, html: str, cookies: dict, status_code: int = 200):
+    def __init__(self, url: str, html: str, cookies: dict, status_code: int = 200,
+                 user_agent: str = ""):
         self.url = url
         self._html = html
         self.cookies = cookies
+        # Clearance cookies are bound to the solving browser's UA; callers
+        # that go on to download a file must present both (see
+        # apply_clearance). Dropping the UA is what 403'd APKMirror file
+        # downloads in runs 38-44.
+        self.user_agent = user_agent
         self.status_code = status_code
         self.content = html.encode("utf-8", errors="ignore")
         self.text = html
@@ -114,6 +177,28 @@ class FlareSolverrResponse:
     def raise_for_status(self):
         if self.status_code >= 400:
             raise Exception(f"HTTP {self.status_code}")
+
+
+def apply_clearance(session, cookies: dict, user_agent: str = "",
+                    domains=()) -> None:
+    """Sync a solved clearance (cookies + bound UA) into a session.
+
+    Without this, a download link scraped from a FlareSolverr-solved page
+    is fetched by a session Cloudflare has never cleared, with a UA the
+    clearance was not issued to -- run 72 APKPure: page solved for every
+    pinterest/discord version, file download 403 every time.
+    """
+    for domain in domains:
+        for name, value in (cookies or {}).items():
+            try:
+                session.cookies.set(name, value, domain=domain)
+            except Exception:
+                logging.debug("Could not set clearance cookie for %s", domain)
+    if user_agent:
+        try:
+            session.headers["User-Agent"] = user_agent
+        except Exception:
+            pass
 
 
 def get_with_bypass(url: str, session=None, headers: dict | None = None,
@@ -153,6 +238,7 @@ def get_with_bypass(url: str, session=None, headers: dict | None = None,
             url=result["url"],
             html=result["html"],
             cookies=result["cookies"],
+            user_agent=result.get("user_agent", ""),
         )
 
     logging.warning(f"All fetch methods failed for {url}")

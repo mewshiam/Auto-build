@@ -132,3 +132,4 @@
 + Turn off screen transitions
 + Use non-personalized search
 + Use system font
++ Remove voice tools

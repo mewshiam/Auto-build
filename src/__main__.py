@@ -456,13 +456,35 @@ def run_build(app_name: str, source: str, arch: str = "universal") -> str | None
             # USE DIFFERENT COMMANDS BASED ON SOURCE TYPE
             if is_morphe:
                 logging.info("🔧 Using Morphe patching system...")
-                morphe_cmd = [
-                    "java", "-jar", str(cli),
-                    "patch", "--patches", str(patches),
-                    "--out", str(output_apk), str(input_apk),
-                    *exclude_patches, *include_patches
-                ]
-                cli_output = utils.run_process(morphe_cmd, capture=True, stream=True)
+                def _morphe_patch(force: bool = False):
+                    cmd = [
+                        "java", "-jar", str(cli),
+                        "patch", "--patches", str(patches),
+                        "--out", str(output_apk), str(input_apk),
+                        *exclude_patches, *include_patches
+                    ]
+                    if force:
+                        cmd.insert(4, "--force")
+                    return utils.run_process(cmd, capture=True, stream=True)
+                cli_output = _morphe_patch()
+                if _unpatched_build_reason(cli_output, version):
+                    # Every patch was skipped as "incompatible" although the
+                    # versionName matches the bundle's compatible version:
+                    # mirrors serve other build variants of the same version
+                    # (different versionCode, e.g. APKPure's Instagram
+                    # 458.0.0.58.163 vc386514715 vs the bundle's ARM64
+                    # vc386421780) or the beta channel of a -release version
+                    # (SoundCloud 2026.11.20-beta vs -release). The CLI's
+                    # compatibility gate keys on that exact build, so retry
+                    # once with --force; patch fingerprints still decide —
+                    # the CLI stops on the first failing patch, so a forced
+                    # run either applies the full selection or fails loudly.
+                    logging.warning(
+                        "0 patches applied (build-variant mismatch); "
+                        "retrying once with --force"
+                    )
+                    output_apk.unlink(missing_ok=True)
+                    cli_output = _morphe_patch(force=True)
             else:
                 logging.info("🔧 Using ReVanced patching system...")
                 cli_name = Path(cli).name.lower()

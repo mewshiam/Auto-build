@@ -33,8 +33,23 @@ API_HEADERS = {
 }
 
 
+# The API list does not change during a build, but it was fetched twice
+# per candidate version (get_download_links + get_download_link) -- 12
+# calls for pinterest's 6 candidates in run 72. Cache per package.
+_api_cache: dict[str, list | None] = {}
+_api_sample_logged: set[str] = set()
+
+
 def _api_versions(package: str):
     """Return the API's version list for a package, or None on failure."""
+    if package in _api_cache:
+        return _api_cache[package]
+    versions = _fetch_api_versions(package)
+    _api_cache[package] = versions
+    return versions
+
+
+def _fetch_api_versions(package: str):
     try:
         res = session.get(
             API_URL,
@@ -53,6 +68,22 @@ def _api_versions(package: str):
     except Exception as e:
         logging.debug(f"APKPure API failed for {package}: {e}")
         return None
+
+
+def _log_api_sample(package: str, versions) -> None:
+    """Once per package, log what the API actually lists.
+
+    Run 72: "20 versions" yet no downloadable match for any candidate --
+    without the names there is no way to tell absent versions from
+    present-but-asset-less entries or a naming mismatch.
+    """
+    if package in _api_sample_logged or not versions:
+        return
+    _api_sample_logged.add(package)
+    sample = [(v.get("version_name") or "?").strip()
+              + ("" if _api_download_url(v) else " (no asset)")
+              for v in versions[:5]]
+    logging.info(f"APKPure API lists for {package}: {sample} ...")
 
 
 def _version_name_matches(name: str, version: str) -> bool:
@@ -97,12 +128,36 @@ def get_download_links(version: str, app_name: str, config: str) -> list[str]:
     versions = _api_versions(package)
     if not versions:
         return []
+    entries = [v for v in versions
+               if _version_name_matches((v.get("version_name") or "").strip(), version)
+               and _api_download_url(v)]
+    # Prefer a standalone universal APK over combining variants: when one
+    # entry is a full APK whose native_code covers every ABI the variant
+    # set offers, combining it with a split bundle is destructive —
+    # combine_bundles unions top-level entries, so the standalone APK's
+    # loose files are poured into the bundle and discarded by the split
+    # merge (TikTok 48.1.3 run 72: merged arm64-only splits lacked the
+    # P2P relay libraries, patch failed "found 0 target files").
+    def _native_code(entry) -> set:
+        codes = entry.get("native_code") or (entry.get("asset") or {}).get("native_code") or []
+        return {str(c) for c in codes}
+    all_abis: set = set()
+    for v in entries:
+        all_abis |= _native_code(v)
+    for v in entries:
+        asset_type = str((v.get("asset") or {}).get("type") or "").upper()
+        if asset_type == "APK" and all_abis and _native_code(v) >= all_abis:
+            logging.info(
+                f"APKPure API: standalone universal APK for {app_name} v{version} "
+                f"covers {sorted(all_abis)}; using it alone instead of "
+                f"combining {len(entries)} variants"
+            )
+            return [_api_download_url(v)]
     urls: list[str] = []
-    for v in versions:
-        if _version_name_matches((v.get("version_name") or "").strip(), version):
-            dl = _api_download_url(v)
-            if dl and dl not in urls:
-                urls.append(dl)
+    for v in entries:
+        dl = _api_download_url(v)
+        if dl not in urls:
+            urls.append(dl)
     if urls:
         logging.info(f"APKPure API: {len(urls)} variant download(s) for {app_name} v{version}")
     return urls
@@ -156,6 +211,7 @@ def get_download_link(version: str, app_name: str, config: str) -> str:
             if dl:
                 logging.info(f"APKPure API download link for {app_name} v{version}")
                 return dl
+        _log_api_sample(package, versions)
         logging.info(f"APKPure API has no downloadable {version} for {app_name}; trying FlareSolverr fallback")
 
     # Fallback: scrape the download page via FlareSolverr (for older versions).
@@ -164,6 +220,16 @@ def get_download_link(version: str, app_name: str, config: str) -> str:
     try:
         response = flaresolverr.get_with_bypass(url, session=session, headers=HEADERS, timeout=60) or session.get(url, headers=HEADERS)
         response.raise_for_status()
+        # Carry the solved clearance into the session so the file
+        # download that follows presents the cookies + bound UA.
+        # Run 72: page solved, generic link found, download 403 for
+        # every pinterest/discord version -- the clearance was dropped.
+        cookies = getattr(response, "cookies", None)
+        if cookies:
+            flaresolverr.apply_clearance(
+                session, cookies,
+                getattr(response, "user_agent", ""),
+                domains=(".apkpure.net", ".apkpure.com"))
 
         content_size = len(response.content)
         logging.info(f"URL:{response.url} [{content_size}/{content_size}] -> \"-\" [1]")
@@ -195,11 +261,18 @@ def get_download_link(version: str, app_name: str, config: str) -> str:
             logging.info(f"APKPure direct link found via regex for {app_name}")
             return dl_url
 
-        # 4) Regex for direct .xapk/.zip/.apk links sometimes used
-        match = re.search(r'href=[\'\"]?(https?://[^\'\">]+\.(?:xapk|zip|apk))[\'\">]?', html, flags=re.IGNORECASE)
+        # 4) Regex for direct .xapk/.zip/.apk links sometimes used.
+        # Keep the query string: signed delivery URLs 403 without it
+        # (the old pattern stopped at ".apk", dropping "?sig=...").
+        match = re.search(r'href=[\'\"]?(https?://[^\'\">]+\.(?:xapk|zip|apk)(?:\?[^\'\">]*)?)[\'\">]?', html, flags=re.IGNORECASE)
         if match:
             dl_url = match.group(1).replace("&amp;", "&")
-            logging.info(f"APKPure direct link found (generic) for {app_name}")
+            # Log host+path (never the query: signed URLs) so a 403 on
+            # this last-resort link is diagnosable from the build log.
+            from urllib.parse import urlparse
+            parsed = urlparse(dl_url)
+            logging.info(f"APKPure direct link found (generic) for {app_name}: "
+                         f"{parsed.netloc}{parsed.path}")
             return dl_url
 
         # 5) Some pages render JSON or JS variables with download_url

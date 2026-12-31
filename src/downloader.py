@@ -16,6 +16,28 @@ from src import (
 )
 
 
+# Stop trying further candidate versions on one source after this many
+# consecutive blocked file downloads. A 401/403/429/503 on the file itself
+# (run 72 APKPure: link scraped OK, download 403, for all 6 pinterest
+# versions) is a property of the source/runner, not the version, so each
+# extra candidate just re-scrapes and re-403s. Plain "version not found"
+# does NOT count: an older candidate may genuinely exist where a newer
+# one does not.
+_BLOCKED_DOWNLOAD_BAILOUT = 2
+_BLOCKED_STATUS_CODES = (401, 403, 429, 503)
+
+
+def _is_blocked_download_error(exc: Exception) -> bool:
+    """True for HTTP block-type failures (status on the exception or its
+    response), however the raising client spells them."""
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+    if status is None:
+        status = getattr(exc, "code", None)  # urllib HTTPError
+    return status in _BLOCKED_STATUS_CODES
+
+
 class UnknownPatchCompatibilityError(ValueError):
     """Raised when the patch CLI cannot tell us which app versions the patches
     support. Building the store's latest in this situation risks shipping a
@@ -269,7 +291,8 @@ def download_platform(
                 candidates = [latest] if latest else []
 
         last_error: Exception | None = None
-        for version in candidates:
+        consecutive_blocked = 0
+        for idx, version in enumerate(candidates):
             if not version:
                 continue
             # Some platforms (APKPure) list several per-device variant
@@ -297,6 +320,19 @@ def download_platform(
                 return filepath, version, candidates
             except Exception as e:
                 last_error = e
+                if _is_blocked_download_error(e):
+                    consecutive_blocked += 1
+                    logging.warning(
+                        f"{platform} file download blocked for {app_name} "
+                        f"v{version} ({e}); {consecutive_blocked} consecutive")
+                    if consecutive_blocked >= _BLOCKED_DOWNLOAD_BAILOUT:
+                        logging.warning(
+                            f"{platform} is blocking file downloads for "
+                            f"{app_name}; not trying remaining candidate "
+                            f"versions {candidates[idx + 1:]}")
+                        break
+                else:
+                    consecutive_blocked = 0
                 continue
 
         raise last_error or ValueError(f"No downloadable versions found for {app_name} on {platform}")

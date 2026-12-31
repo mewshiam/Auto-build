@@ -27,7 +27,6 @@
 + Focus Lock
 + Friendship status indicator
 + Hidden chats
-+ Hide Reels follow button
 + Hide feed posts
 + Hide group creation button on sharesheet
 + Hide hidden requests
@@ -37,16 +36,13 @@
 + Hide save buttons
 + Hide share button
 + Hide stories tray
-+ Hide story follow button
 + Hide suggested content
 + Improve image viewing
 + Inbox lock
 + Limit feed to following profiles
 + Loop story
 + Make ephemeral media permanent
-+ Mark as read after reply
 + Mark chat as read manually
-+ More options on post
 + More options on profile
 + Open links externally
 + Recommended flags
@@ -63,6 +59,18 @@
 + View stories anonymously
 + View story mentions
 
++ Change app icon
++ Copy media comment
++ Custom emoji font
++ Disable feed auto-refresh
++ Hide follow button
++ Send keyboard GIFs
++ Pause Reels watch history
++ More options
++ Hide Reels comment bar
++ Open Reels on Following
++ Disable swipe-up quick reactions
 # Disabled on purpose: sets versionCode to max, so a later channel update
 # would be refused as a downgrade (user would have to uninstall first).
 - Disable Play Store updates
+- Clone
