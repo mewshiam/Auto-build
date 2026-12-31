@@ -281,7 +281,48 @@ PAGE_SOURCES = [
     ("xiaomi", lambda a, p: [f"https://global.app.mi.com/details?id={p}"]),
     ("samsung", lambda a, p: [f"https://galaxystore.samsung.com/detail/{p}"]),
     ("apkmirror-rss", lambda a, p: [f"https://www.apkmirror.com/apk/{a}/{a}/feed/"]),
+    ("androidpot", lambda a, p: [f"https://androidpot.net/apk-downloader?package={p}"]),
 ]
+
+def probe_gplaydl(app, pkg, ver, code):
+    """Anonymous Aurora-dispenser Play download of a specific versionCode
+    via gplaydl 2.x (installed by the probe workflow)."""
+    import shutil, subprocess, tempfile
+    if not shutil.which("gplaydl"):
+        return "gplaydl not installed"
+    if not code:
+        return "no known versionCode to request"
+    outdir = tempfile.mkdtemp(prefix="gplay-")
+    t0 = time.time()
+    try:
+        proc = subprocess.run(
+            ["gplaydl", "download", pkg, "-v", str(code), "-o", outdir],
+            capture_output=True, text=True, timeout=600)
+        files = sorted(str(f) for f in Path(outdir).rglob("*.apk"))
+        sizes = [f"{Path(f).name}={Path(f).stat().st_size/1e6:.1f}MB" for f in files]
+        tail = (proc.stdout + proc.stderr).strip().splitlines()[-3:]
+        return (f"rc={proc.returncode} {time.time()-t0:.0f}s files={sizes} "
+                f"tail={tail}")
+    except Exception as e:
+        return f"ERROR {type(e).__name__}: {str(e)[:140]}"
+
+
+def probe_uptodown_module(app, pkg, ver, code):
+    """Exercise the integrated src.uptodown mobile-API path end to end."""
+    import json as _json
+    from src import uptodown
+    cfg_path = Path("apps/uptodown") / f"{app}.json"
+    config = _json.loads(cfg_path.read_text()) if cfg_path.exists() else {
+        "name": app, "package": pkg, "version": ver}
+    config.setdefault("arch", "universal")
+    links = uptodown.get_download_link_candidates(ver, app, config)
+    out = f"candidates={len(links)}"
+    for link in links[:4]:
+        out += " | " + verify_download(link, app, ver, code)
+        if "WORKING" in out:
+            break
+    return out
+
 
 DEEP = [
     ("aptoide-api", probe_aptoide_api),
@@ -300,6 +341,8 @@ DEEP = [
     ("aurora-dispenser", probe_aurora),
     ("apkpure-cdn", probe_apkpure_cdn),
     ("rustore", probe_rustore),
+    ("gplaydl", probe_gplaydl),
+    ("uptodown-module", probe_uptodown_module),
 ]
 
 

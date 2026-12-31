@@ -14,7 +14,7 @@ from urllib.parse import urljoin
 import requests as plain_requests
 from bs4 import BeautifulSoup
 
-from src import session, flaresolverr, utils
+from src import session, flaresolverr, utils, uptodown_api
 
 
 LOCALES = ("en", "de", "fr", "in", "it", "ru", "jp", "kr")
@@ -156,24 +156,23 @@ def _xapk_url_via_trawl(page_url: str) -> str | None:
     return None
 
 
-def _variant_file_id(base_url: str, data_code: str, version_page: BeautifulSoup, arch: str) -> str | None:
-    """Select an Uptodown variant as rvb does before opening the -x page."""
+def _variant_file_ids(base_url: str, data_code: str, version_page: BeautifulSoup) -> list[tuple[str, str]]:
+    """All (arch_text, file_id) variants from the public variants catalog."""
     variants_button = version_page.select_one(".button.variants[data-version]")
     if not variants_button:
-        return None
+        return []
     data_version = variants_button.get("data-version")
     catalog_url = f"{base_url.rsplit('/android', 1)[0]}/app/{data_code}/version/{data_version}/files"
     response = _get(catalog_url)
     if not response or response.status_code != 200:
-        return None
+        return []
     try:
         content = (response.json() or {}).get("content") or ""
     except ValueError:
-        return None
+        return []
     soup = BeautifulSoup(content, "html.parser")
-    requested = "armeabi-v7a" if arch == "arm-v7a" else arch
+    variants: list[tuple[str, str]] = []
     current_arch = ""
-    fallback_id = None
     for node in soup.select("section.variants > .content > *"):
         classes = node.get("class", [])
         if node.name == "p":
@@ -182,32 +181,56 @@ def _variant_file_id(base_url: str, data_code: str, version_page: BeautifulSoup,
         if "variant" not in classes:
             continue
         report = node.select_one(".v-report[data-file-id]")
-        if not report:
-            continue
-        file_id = report.get("data-file-id")
-        if not fallback_id:
-            fallback_id = file_id
+        if report and report.get("data-file-id"):
+            variants.append((current_arch, str(report["data-file-id"])))
+    return variants
+
+
+def _variant_file_id(base_url: str, data_code: str, version_page: BeautifulSoup, arch: str) -> str | None:
+    """Select an Uptodown variant as rvb does before opening the -x page."""
+    variants = _variant_file_ids(base_url, data_code, version_page)
+    if not variants:
+        return None
+    requested = "armeabi-v7a" if arch == "arm-v7a" else arch
+    for current_arch, file_id in variants:
         # Prefer full/universal variants, then the requested ABI.
         if arch == "universal" and "arm64-v8a" in current_arch and "armeabi-v7a" in current_arch:
             return file_id
         if requested and requested in current_arch:
             return file_id
-    return fallback_id
+    return variants[0][1]
 
 
-def get_download_link(version: str, app_name: str, config: dict) -> str | None:
-    if not version:
-        return None
+def _file_id_from_page(soup: BeautifulSoup) -> str | None:
+    for selector in ("#detail-download-button", "#detail-app-name"):
+        node = soup.select_one(selector)
+        if node and node.get("data-file-id"):
+            return str(node["data-file-id"]).strip()
+    return None
 
+
+_version_page_cache: dict = {}
+
+
+def _find_version_page(version: str, app_name: str, config: dict):
+    """(base_url, data_code, version_soup, version_url) or (None,)*4."""
+    cache_key = (app_name, version)
+    if cache_key in _version_page_cache:
+        return _version_page_cache[cache_key]
+    result = _find_version_page_uncached(version, app_name, config)
+    _version_page_cache[cache_key] = result
+    return result
+
+
+def _find_version_page_uncached(version: str, app_name: str, config: dict):
     base_url, listing = _get_app_page(config, "/versions")
     if not listing:
-        return None
+        return None, None, None, None
     heading = BeautifulSoup(listing.content, "html.parser").find("h1", id="detail-app-name")
     data_code = heading.get("data-code") if heading else None
     if not data_code:
         logging.warning("Uptodown page has no application code for %s", app_name)
-        return None
-
+        return None, None, None, None
     for page in range(1, 11):
         response = _get(f"{base_url}/apps/{data_code}/versions/{page}")
         if not response or response.status_code != 200:
@@ -222,39 +245,104 @@ def get_download_link(version: str, app_name: str, config: dict) -> str | None:
             if not _same_version(entry.get("version", ""), version):
                 continue
             parts = entry.get("versionURL") or {}
-            version_url = "/".join(str(parts.get(key, "")).strip("/") for key in ("url", "extraURL", "versionID"))
+            version_url = "/".join(
+                str(parts.get(key, "")).strip("/") for key in ("url", "extraURL", "versionID"))
             page_response = _get(version_url) if version_url.startswith("http") else None
             if not page_response:
                 continue
-            version_soup = BeautifulSoup(page_response.content, "html.parser")
-            # The main file is often a split/XAPK. Resolve the public variants
-            # catalog first, then use its -x page just like rvb.
-            variant_id = _variant_file_id(base_url, data_code, version_soup, config.get("arch", "universal"))
-            if variant_id:
-                variant_url = f"{base_url}/download/{variant_id}-x"
-                variant_response = _get(variant_url)
-                if variant_response:
-                    link = _direct_url_from_page(
-                        BeautifulSoup(variant_response.content, "html.parser"), variant_response.url
-                    )
-                    if not link:
-                        # XAPK-only versions need JS rendering to resolve the URL
-                        link = _xapk_url_via_trawl(variant_url)
-                    if link:
-                        return link
-            link = _direct_url_from_page(version_soup, page_response.url)
-            if link:
-                return link
-            logging.warning(
-                "Uptodown found %s %s but its download endpoint requires an interactive token",
-                app_name, version,
-            )
-            return None
-
+            return (base_url, data_code,
+                    BeautifulSoup(page_response.content, "html.parser"),
+                    page_response.url)
         target = utils.normalize_version(version)
         if target and all(utils.normalize_version(item.get("version", "")) < target for item in entries):
             break
     logging.warning("Uptodown: version %s was not found for %s", version, app_name)
+    return None, None, None, None
+
+
+def _ordered_variant_ids(variants: list[tuple[str, str]], arch: str) -> list[str]:
+    """Preferred variant first (full/universal, then requested ABI), rest after.
+
+    Every variant stays a candidate: mirrors serve several build variants of
+    one versionName and only the bundle-compatible versionCode may pass the
+    downloader's gate, so wrong variants must be tried-and-rejected, not
+    silently chosen.
+    """
+    requested = "armeabi-v7a" if arch == "arm-v7a" else arch
+
+    def rank(item: tuple[str, str]) -> int:
+        current_arch = item[0]
+        if arch == "universal" and "arm64-v8a" in current_arch and "armeabi-v7a" in current_arch:
+            return 0
+        if requested and requested in current_arch:
+            return 1
+        if "arm64-v8a" in current_arch:
+            return 2
+        return 3
+
+    ordered = [fid for _a, fid in sorted(variants, key=rank)]
+    return list(dict.fromkeys(ordered))
+
+
+def get_download_link_candidates(version: str, app_name: str, config: dict) -> list[str]:
+    """Alternative single-variant downloads via the mobile API.
+
+    The website download flow is Turnstile-guarded and unusable from CI;
+    the Android client's anonymous API resolves catalog file ids to signed
+    dw.uptodown.com URLs without any interactive challenge.
+    """
+    if not version:
+        return []
+    base_url, data_code, version_soup, _url = _find_version_page(version, app_name, config)
+    if not version_soup:
+        return []
+    arch = config.get("arch", "universal")
+    file_ids = _ordered_variant_ids(
+        _variant_file_ids(base_url, data_code, version_soup), arch)
+    main_id = _file_id_from_page(version_soup)
+    if main_id and main_id not in file_ids:
+        file_ids.append(main_id)
+    links = []
+    for file_id in file_ids:
+        try:
+            link = uptodown_api.resolve_download_url(data_code, file_id)
+        except Exception as exc:
+            logging.debug("Uptodown API resolution failed for %s: %s", app_name, exc)
+            link = None
+        if link:
+            logging.info("Uptodown resolved %s file %s via mobile API", app_name, file_id)
+            links.append(link)
+    return links
+
+
+def get_download_link(version: str, app_name: str, config: dict) -> str | None:
+    if not version:
+        return None
+    candidates = get_download_link_candidates(version, app_name, config)
+    if candidates:
+        return candidates[0]
+    # Legacy web flow fallback (Turnstile may block it in CI).
+    base_url, data_code, version_soup, version_url = _find_version_page(
+        version, app_name, config)
+    if not version_soup:
+        return None
+    variant_id = _variant_file_id(base_url, data_code, version_soup, config.get("arch", "universal"))
+    if variant_id:
+        variant_url = f"{base_url}/download/{variant_id}-x"
+        variant_response = _get(variant_url)
+        if variant_response:
+            link = _direct_url_from_page(
+                BeautifulSoup(variant_response.content, "html.parser"), variant_response.url)
+            if not link:
+                link = _xapk_url_via_trawl(variant_url)
+            if link:
+                return link
+    link = _direct_url_from_page(version_soup, version_url)
+    if link:
+        return link
+    logging.warning(
+        "Uptodown found %s %s but its download endpoint requires an interactive token",
+        app_name, version)
     return None
 
 
