@@ -271,8 +271,10 @@ def get_download_link(version: str, app_name: str, config: str) -> str:
         generic = [m.group(1).replace("&amp;", "&") for m in re.finditer(
             r'href=[\'\"]?(https?://[^\'\">]+\.(?:xapk|zip|apk)(?:\?[^\'\">]*)?)[\'\">]?',
             html, flags=re.IGNORECASE)
-            if "/apkpure/com.apk" not in m.group(1)]
-        generic.sort(key=lambda u: (package not in u and version not in u))
+            if "/apkpure/com.apk" not in m.group(1)
+            # Promo links (windows.apk etc.) name neither package nor
+            # version; a real delivery link names at least one.
+            and (package in m.group(1) or version in m.group(1))]
         if generic:
             dl_url = generic[0]
             # Log host+path (never the query: signed URLs) so a 403 on
