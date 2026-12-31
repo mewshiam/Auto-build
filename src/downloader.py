@@ -306,17 +306,59 @@ def download_platform(
                 except Exception as e:
                     logging.debug(f"get_download_links failed for {app_name}: {e}")
                     links = []
-            if not links:
+            # Alternative single-variant downloads (APKFab lists several
+            # builds of one versionName): try each on its own, never
+            # combined, until one is bundle-compatible by versionCode.
+            alternatives: list[list[str]] = []
+            alt_fn = getattr(platform_module, "get_download_link_candidates", None)
+            if callable(alt_fn) and not links:
+                try:
+                    alt_links = alt_fn(version, app_name, config) or []
+                except Exception as e:
+                    logging.debug(f"get_download_link_candidates failed for {app_name}: {e}")
+                    alt_links = []
+                alternatives = [[link] for link in alt_links]
+            if not alternatives and not links:
                 download_link = platform_module.get_download_link(version, app_name, config)
                 if download_link:
                     links = [download_link]
-            if not links:
-                last_error = ValueError(f"No download link found for {app_name} version {version}")
-                continue
-            try:
-                filepath = _download_links(links)
+            if not alternatives:
+                if not links:
+                    last_error = ValueError(f"No download link found for {app_name} version {version}")
+                    continue
+                alternatives = [links]
+            compatible_codes = utils.get_supported_version_codes(
+                config.get("package", ""), cli, patches)
+            filepath = None
+            for alt in alternatives:
+                try:
+                    filepath = _download_links(alt)
+                except Exception as e:
+                    last_error = e
+                    filepath = None
+                    continue
                 if filepath is None:
-                    raise ValueError(f"Failed to combine variant downloads for {app_name} version {version}")
+                    last_error = ValueError(
+                        f"Failed to combine variant downloads for {app_name} version {version}")
+                    continue
+                if compatible_codes:
+                    code = utils.apk_version_code(filepath)
+                    if code is not None and code not in compatible_codes:
+                        logging.warning(
+                            f"{platform} variant versionCode {code} is not "
+                            f"bundle-compatible {sorted(compatible_codes)} "
+                            f"for {app_name} v{version}; trying next variant")
+                        filepath.unlink(missing_ok=True)
+                        filepath = None
+                        last_error = ValueError(
+                            f"No bundle-compatible variant for {app_name} "
+                            f"version {version} on {platform}")
+                        continue
+                break
+            try:
+                if filepath is None:
+                    raise last_error or ValueError(
+                        f"No downloadable variant for {app_name} version {version}")
                 return filepath, version, candidates
             except Exception as e:
                 last_error = e

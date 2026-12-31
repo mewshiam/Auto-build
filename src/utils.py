@@ -796,6 +796,9 @@ def apk_version_code(path: Path) -> int | None:
     return None
 
 
+_version_codes_cache: dict = {}
+
+
 def get_supported_version_codes(package_name: str, cli: str, patches: str) -> set[int]:
     """versionCodes the patch bundle declares compatibility with, parsed
     from Morphe CLI list-versions output ('48.1.3 [versionCodes:
@@ -804,8 +807,11 @@ def get_supported_version_codes(package_name: str, cli: str, patches: str) -> se
     variants of the same versionName (Instagram 458.0.0.58.163 from
     APKPure is vc386514715, the bundle targets ARM64 vc386421780, and
     its fingerprints do not match the APKPure variant)."""
-    if 'morphe' not in Path(cli).name.lower():
+    if 'morphe' not in Path(cli).name.lower() or not package_name:
         return set()
+    cache_key = (package_name, cli, patches)
+    if cache_key in _version_codes_cache:
+        return _version_codes_cache[cache_key]
     output = run_process(
         ['java', '-jar', cli, 'list-versions', '-f', package_name,
          '--patches', patches],
@@ -814,4 +820,5 @@ def get_supported_version_codes(package_name: str, cli: str, patches: str) -> se
              if "versionCode" in output}
     if codes:
         logging.info(f"Bundle-compatible versionCodes for {package_name}: {sorted(codes)}")
+    _version_codes_cache[cache_key] = codes
     return codes

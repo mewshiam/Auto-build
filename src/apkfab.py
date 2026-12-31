@@ -92,10 +92,18 @@ def get_latest_version(app_name: str, config: Dict) -> Optional[str]:
     return None
 
 
-def get_download_link(version: str, app_name: str, config: Dict) -> Optional[str]:
+def get_download_link_candidates(version: str, app_name: str, config: Dict) -> list:
+    """Final download URLs for EVERY build APKFab lists for this version.
+
+    APKFab lists several builds of one versionName (different
+    versionCodes / ABIs); only one may be the build the patches target
+    (Instagram 458.0.0.58.163: first entry vc386614099, bundle needs
+    vc386421780). The downloader tries each candidate on its own and
+    keeps the bundle-compatible one. Capped to bound page fetches.
+    """
     base = _app_url(config)
     if not base:
-        return None
+        return []
 
     # The versions page lists every version with its download sha1.
     # The app page also embeds a version history, so fall back to it.
@@ -108,9 +116,9 @@ def get_download_link(version: str, app_name: str, config: Dict) -> Optional[str
                 break
     if soup is None:
         logging.warning(f"APKFab: could not load pages for {app_name}")
-        return None
+        return []
 
-    target_sha1 = None
+    sha1s = []
     for entry in soup.select(".version_history > div.list"):
         ver_el = entry.select_one(".package_info .title .version")
         if not ver_el:
@@ -119,25 +127,37 @@ def get_download_link(version: str, app_name: str, config: Dict) -> Optional[str
             link = entry.select_one('a[href*="/download?sha1="]')
             if link and link.get("href"):
                 m = re.search(r"sha1=([a-f0-9]{40})", link["href"])
-                if m:
-                    target_sha1 = m.group(1)
-                    break
-    if not target_sha1:
+                if m and m.group(1) not in sha1s:
+                    sha1s.append(m.group(1))
+    if not sha1s:
         logging.warning(f"Version {version} not found on APKFab for {app_name}")
-        return None
+        return []
 
-    # The /download?sha1= page issues a signed, expiring d.apkfab.com URL.
-    # Fetch it fresh every time; do not trust its displayed version text for
-    # old versions (it can show the latest version's metadata).
-    res = _fetch(f"{base}/download?sha1={target_sha1}")
-    if not res:
-        return None
-    soup = BeautifulSoup(res.content, "html.parser")
-    final = soup.select_one("main.dt-download-page .download_button_box a.down_btn.download_blue_button")
-    if final and final.get("href") and "d.apkfab.com" in final["href"]:
-        return final["href"]
-    for a in soup.find_all("a", href=True):
-        if "d.apkfab.com/get-download" in a["href"]:
-            return a["href"]
-    logging.warning(f"APKFab: no final download URL for {app_name} v{version}")
-    return None
+    urls = []
+    for sha1 in sha1s[:6]:
+        # The /download?sha1= page issues a signed, expiring d.apkfab.com
+        # URL. Fetch it fresh every time; do not trust its displayed
+        # version text for old versions (it can show the latest
+        # version's metadata).
+        res = _fetch(f"{base}/download?sha1={sha1}")
+        if not res:
+            continue
+        page = BeautifulSoup(res.content, "html.parser")
+        final = page.select_one("main.dt-download-page .download_button_box a.down_btn.download_blue_button")
+        if final and final.get("href") and "d.apkfab.com" in final["href"]:
+            urls.append(final["href"])
+            continue
+        for a in page.find_all("a", href=True):
+            if "d.apkfab.com/get-download" in a["href"]:
+                urls.append(a["href"])
+                break
+    if not urls:
+        logging.warning(f"APKFab: no final download URL for {app_name} v{version}")
+    else:
+        logging.info(f"APKFab: {len(urls)} variant candidate(s) for {app_name} v{version}")
+    return urls
+
+
+def get_download_link(version: str, app_name: str, config: Dict) -> Optional[str]:
+    candidates = get_download_link_candidates(version, app_name, config)
+    return candidates[0] if candidates else None
